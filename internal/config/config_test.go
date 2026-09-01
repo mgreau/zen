@@ -742,3 +742,16 @@ func TestEquivalentRepoLayoutInheritsGlobal(t *testing.T) {
 		t.Error("a repo layout that overrides the global one should not be equivalent")
 	}
 }
+
+// With no layout set anywhere -- and for a repo that is not configured at
+// all -- the effective layout is the sibling default.
+func TestWorktreeLayoutForFallsBackToSibling(t *testing.T) {
+	cfg := &Config{Repos: map[string]RepoConfig{
+		"mono": {FullName: "chainguard-dev/mono", BasePath: "/tmp/mono"},
+	}}
+	for _, repo := range []string{"mono", "not-configured"} {
+		if got := cfg.WorktreeLayoutFor(repo); got != LayoutSibling {
+			t.Errorf("WorktreeLayoutFor(%q) = %q, want %q", repo, got, LayoutSibling)
+		}
+	}
+}
