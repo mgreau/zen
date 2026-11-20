@@ -314,6 +314,11 @@ func TestOpenWindowReusesWindow(t *testing.T) {
 		t.Error("reopening a busy window ran the command in it")
 	}
 
+	out, err := exec.Command("tmux", "show-options", "-w", "-v", "-t", first.ID, "allow-passthrough").Output()
+	if err != nil || strings.TrimSpace(string(out)) != "all" {
+		t.Errorf("allow-passthrough = %q, %v; want all", out, err)
+	}
+
 	var tagged int
 	for _, w := range tmuxWindows(t) {
 		if w.Worktree != "" {
