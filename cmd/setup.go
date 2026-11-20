@@ -17,6 +17,7 @@ import (
 	"github.com/mgreau/zen/internal/config"
 	"github.com/mgreau/zen/internal/tmux"
 	"github.com/mgreau/zen/internal/ui"
+	"github.com/mgreau/zen/internal/zenbin"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -581,14 +582,18 @@ func runInteractiveSetup(opts setupOptions) error {
 		fmt.Println()
 		fmt.Println("Each new tmux session can start with a command in its first window, and")
 		fmt.Println("an Agents window. You can change these later in the tmux section of config.yaml.")
+		// The default stays unset, so zen can type its full path when it
+		// isn't on PATH (see TmuxConfig.FirstWindow).
 		first, err := prompt(scanner, "Command for the first window (none for nothing)", "zen inbox")
 		if err != nil {
 			return err
 		}
-		if strings.EqualFold(strings.TrimSpace(first), "none") {
-			first = ""
+		switch first = strings.TrimSpace(first); {
+		case strings.EqualFold(first, "none"):
+			tmuxCfg.FirstWindowCommand = new(string)
+		case first != "zen inbox":
+			tmuxCfg.FirstWindowCommand = &first
 		}
-		tmuxCfg.FirstWindowCommand = &first
 		tmuxCfg.AgentsWindow = askYesNo(scanner, "Also open an Agents window in each new session?", false)
 		if tmuxCfg.AgentsWindow {
 			defaultCmd := agent.New(agent.Kind(agentChoice), "").AgentsCommand()
@@ -601,8 +606,12 @@ func runInteractiveSetup(opts setupOptions) error {
 			if cmd != defaultCmd {
 				tmuxCfg.AgentsWindowCommand = cmd
 			}
-			if tmuxCfg.AgentsWindowDir, err = prompt(scanner, "  Directory for the Agents window", config.DefaultAgentsWindowDir); err != nil {
+			dir, err := prompt(scanner, "  Directory for the Agents window", config.DefaultAgentsWindowDir)
+			if err != nil {
 				return err
+			}
+			if dir = strings.TrimSpace(dir); dir != config.DefaultAgentsWindowDir {
+				tmuxCfg.AgentsWindowDir = dir
 			}
 		}
 	}
@@ -825,13 +834,23 @@ func setupTmux(scanner *bufio.Scanner) error {
 		return nil
 	}
 
-	zenBin, err := os.Executable()
+	zenBin, err := zenbin.Path()
 	if err != nil {
 		return fmt.Errorf("finding the zen executable: %w", err)
 	}
 	changed, err := tmux.InstallConf(path, zenConf, zenBin)
+	if userErr := (*tmux.UserConfError)(nil); errors.As(err, &userErr) {
+		// zen's own settings are written and up to date: reading them is
+		// one block in the user's config, the one zen would have written,
+		// so a later zen setup tmux recognises it.
+		block, _ := tmux.ConfBlock(zenConf)
+		return fmt.Errorf("%w. Add these lines to it yourself:\n%s", err, strings.TrimRight(block, "\n"))
+	}
+	if errors.Is(err, tmux.ErrUnquotable) {
+		return fmt.Errorf("%w (zen's executable, or ZEN_HOME)", err)
+	}
 	if err != nil {
-		return fmt.Errorf("updating tmux settings: %w", err)
+		return fmt.Errorf("writing zen's tmux settings to %s: %w (run `zen setup tmux` once it's fixed)", shortZen, err)
 	}
 	if changed {
 		ui.LogSuccess(fmt.Sprintf("Wrote zen's settings to %s, read from %s", shortZen, short))
@@ -880,6 +899,11 @@ func setupTmux(scanner *bufio.Scanner) error {
 		fmt.Printf("  Agents window:  %s\n", agents)
 		fmt.Println("  Change them in the tmux section of ~/.zen/config.yaml; they apply to")
 		fmt.Println("  sessions created after that. Sessions that already exist are left alone.")
+		if unknown := c.Notify.UnknownTerminalEvents(); len(unknown) > 0 {
+			fmt.Println()
+			ui.LogWarn(fmt.Sprintf("notify.terminal_events has values zen doesn't know: %s. Known: %s",
+				strings.Join(unknown, ", "), strings.Join(config.TerminalEvents, ", ")))
+		}
 	}
 
 	fmt.Println()
