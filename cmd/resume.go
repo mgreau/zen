@@ -113,13 +113,13 @@ func resumeWorktree(wt worktree.Worktree, cmdName string, t terminal.Terminal) e
 	home := os.Getenv("HOME")
 	shortPath := ui.ShortenHome(wt.Path, home)
 
-	resumeCmd := stack.Apply(ag, wt.Path).ResumeCommand(s.ID, resumeModel)
+	resumeCmd := func(a agent.Agent) string { return stack.Apply(a, wt.Path).ResumeCommand(s.ID, resumeModel) }
 
 	// No-iTerm mode
 	if resumeNoITerm {
 		fmt.Println()
 		fmt.Println(ui.BoldText("Resume command:"))
-		fmt.Printf("  cd %s && %s\n", wt.Path, resumeCmd)
+		fmt.Printf("  cd %s && %s\n", wt.Path, resumeCmd(ag))
 		fmt.Println()
 		fmt.Println(ui.DimText(fmt.Sprintf("Worktree: %s", shortPath)))
 		fmt.Println(ui.DimText(fmt.Sprintf("Session:  %s (%s)", s.ModHuman, s.SizeStr)))
@@ -129,7 +129,7 @@ func resumeWorktree(wt worktree.Worktree, cmdName string, t terminal.Terminal) e
 
 	// Open in terminal
 	fmt.Println()
-	fmt.Println(ui.BoldText(fmt.Sprintf("Resuming %s session in new %s tab", ag.Kind(), t.Name())))
+	fmt.Println(ui.BoldText(fmt.Sprintf("Resuming %s session in %s", ag.Kind(), t.Name())))
 	fmt.Printf("  Worktree: %s\n", ui.CyanText(wt.Name))
 	fmt.Printf("  Path:     %s\n", ui.DimText(shortPath))
 	fmt.Printf("  Session:  %s\n", ui.DimText(s.ID))
@@ -140,12 +140,7 @@ func resumeWorktree(wt worktree.Worktree, cmdName string, t terminal.Terminal) e
 	printStack(stack)
 	fmt.Println()
 
-	if err := t.OpenTab(wt.Path, resumeCmd); err != nil {
-		return fmt.Errorf("opening %s tab: %w", t.Name(), err)
-	}
-
-	ui.LogSuccess(fmt.Sprintf("%s tab opened", t.Name()))
-	return nil
+	return openTab(t, wt.Path, ag, resumeCmd)
 }
 
 // maybeMigrateSession offers to carry the other agent's most recent session
@@ -220,12 +215,12 @@ func openNewSession(wt worktree.Worktree, t terminal.Terminal, ag agent.Agent, s
 		action = "Starting PR review"
 	}
 
-	launchCmd := stack.Apply(ag, wt.Path).StartCommand(initialPrompt, resumeModel)
+	launchCmd := func(a agent.Agent) string { return stack.Apply(a, wt.Path).StartCommand(initialPrompt, resumeModel) }
 
 	if resumeNoITerm {
 		fmt.Println()
 		fmt.Println(ui.BoldText("Start command:"))
-		fmt.Printf("  cd %s && %s\n", wt.Path, launchCmd)
+		fmt.Printf("  cd %s && %s\n", wt.Path, launchCmd(ag))
 		fmt.Println()
 		fmt.Println(ui.DimText(fmt.Sprintf("Worktree: %s", shortPath)))
 		printStack(stack)
@@ -233,7 +228,7 @@ func openNewSession(wt worktree.Worktree, t terminal.Terminal, ag agent.Agent, s
 	}
 
 	fmt.Println()
-	fmt.Println(ui.BoldText(fmt.Sprintf("%s in new %s tab", action, t.Name())))
+	fmt.Println(ui.BoldText(fmt.Sprintf("%s in %s", action, t.Name())))
 	fmt.Printf("  Worktree: %s\n", ui.CyanText(wt.Name))
 	fmt.Printf("  Path:     %s\n", ui.DimText(shortPath))
 	if resumeModel != "" {
@@ -242,12 +237,7 @@ func openNewSession(wt worktree.Worktree, t terminal.Terminal, ag agent.Agent, s
 	printStack(stack)
 	fmt.Println()
 
-	if err := t.OpenTab(wt.Path, launchCmd); err != nil {
-		return fmt.Errorf("opening %s tab: %w", t.Name(), err)
-	}
-
-	ui.LogSuccess(fmt.Sprintf("%s tab opened", t.Name()))
-	return nil
+	return openTab(t, wt.Path, ag, launchCmd)
 }
 
 // findWorktreeByPR finds a PR review worktree by PR number.
