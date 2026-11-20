@@ -190,7 +190,10 @@ func (r *SlackReconciler) Reconcile(ctx context.Context, key string, _ workqueue
 	if err != nil {
 		return fmt.Errorf("resolving terminal: %w", err)
 	}
-	ag := stack.Apply(terminal.AgentFor(term, r.cfg.NewAgent("")), worktreePath)
+	ag, err := stack.Apply(terminal.AgentFor(term, r.cfg.NewAgent("")), worktreePath).PrepareLaunch(worktreePath)
+	if err != nil {
+		logf("Slack: %s remote control unavailable for %s, launching without it: %v", ag.Kind(), worktreeName, err)
+	}
 	launchCmd := ag.StartCommand(renderSlackPrompt(permalink, messages), "")
 	outcome, err := terminal.OpenInBackground(term, worktreePath, launchCmd)
 	if err != nil {

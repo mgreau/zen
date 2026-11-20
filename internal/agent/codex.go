@@ -28,8 +28,14 @@ import (
 // To attribute sessions to a worktree we read each rollout's session_meta line
 // and match its recorded cwd.
 type codexAgent struct {
-	bin   string
-	stack *Stack
+	bin           string
+	stack         *Stack
+	remoteControl bool
+	daemonLog     string
+	// launchBin and workDir are set by PrepareLaunch once the remote-control
+	// daemon is up; only then do commands attach to it.
+	launchBin string
+	workDir   string
 }
 
 // cwdCache caches rollout file path → recorded cwd. It is package-level (not
@@ -47,8 +53,12 @@ func (a *codexAgent) WithStack(st *Stack) Agent {
 	return &c
 }
 
+// StartCommand launches Codex. With remote control on and the daemon readied
+// by PrepareLaunch, the TUI attaches to the remote-control app-server daemon:
+// Codex has no per-session remote-control flag.
 func (a *codexAgent) StartCommand(prompt, model string) string {
-	cmd := a.stack.launchPrefix(a.bin)
+	cmd := a.cmdBin()
+	cmd += a.remoteFlags()
 	if model != "" {
 		cmd += " -m " + shellQuote(model)
 	}
@@ -60,8 +70,10 @@ func (a *codexAgent) StartCommand(prompt, model string) string {
 
 // ResumeCommand resumes a recorded session by UUID. Codex restores the model
 // from the session itself; an explicit --model override is forwarded via -m.
+// Remote flags follow the subcommand, which accepts them itself.
 func (a *codexAgent) ResumeCommand(sessionID, model string) string {
-	cmd := fmt.Sprintf("%s resume %s", a.stack.launchPrefix(a.bin), shellQuote(sessionID))
+	cmd := fmt.Sprintf("%s resume %s", a.cmdBin(), shellQuote(sessionID))
+	cmd += a.remoteFlags()
 	if model != "" {
 		cmd += " -m " + shellQuote(model)
 	}

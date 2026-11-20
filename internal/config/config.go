@@ -28,11 +28,15 @@ type Config struct {
 	Agent        string                `yaml:"agent"` // "claude" (default) or "codex"
 	ClaudeBin    string                `yaml:"claude_bin"`
 	CodexBin     string                `yaml:"codex_bin"`
-	Stack        string                `yaml:"stack"`        // agent-stack launcher for all sessions
-	ReviewStack  string                `yaml:"review_stack"` // agent-stack launcher for PR reviews, ahead of stack
-	Terminal     string                `yaml:"terminal"`     // "iterm", "ghostty", "kitty", "macos", or "agent-deck"
-	BranchPrefix string                `yaml:"branch_prefix"`
-	IgnoreDrafts bool                  `yaml:"ignore_drafts"`
+	// RemoteControl launches every agent session with remote control enabled
+	// (Claude Code's --remote-control; Codex's remote-control app-server
+	// daemon). Off by default.
+	RemoteControl bool   `yaml:"remote_control"`
+	Stack         string `yaml:"stack"`        // agent-stack launcher for all sessions
+	ReviewStack   string `yaml:"review_stack"` // agent-stack launcher for PR reviews, ahead of stack
+	Terminal      string `yaml:"terminal"`     // "iterm", "ghostty", "kitty", "macos", or "agent-deck"
+	BranchPrefix  string `yaml:"branch_prefix"`
+	IgnoreDrafts  bool   `yaml:"ignore_drafts"`
 	// KeepSessionsOnDelete keeps agent session history when `zen work delete`
 	// removes a worktree.
 	KeepSessionsOnDelete bool        `yaml:"keep_sessions_on_delete"`
@@ -520,7 +524,10 @@ func (c *Config) NewAgent(override string) agent.Agent {
 	if kind == "codex" {
 		bin = c.CodexBin
 	}
-	return agent.New(agent.Kind(kind), bin)
+	return agent.NewWithOptions(agent.Kind(kind), bin, agent.Options{
+		RemoteControl: c.RemoteControl,
+		DaemonLog:     filepath.Join(StateDir(), "codex-daemon.log"),
+	})
 }
 
 // GetBranchPrefix returns the prefix for feature branch names.
