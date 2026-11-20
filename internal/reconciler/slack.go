@@ -190,7 +190,7 @@ func (r *SlackReconciler) Reconcile(ctx context.Context, key string, _ workqueue
 	if err != nil {
 		return fmt.Errorf("resolving terminal: %w", err)
 	}
-	ag := stack.Apply(terminal.AgentFor(term, r.cfg.NewAgent("")), worktreePath)
+	ag := stack.Apply(terminal.AgentFor(term, r.cfg.NewAgent(""), r.cfg.Notify), worktreePath)
 	launchCmd := ag.StartCommand(renderSlackPrompt(permalink, messages), "")
 	outcome, err := terminal.OpenInBackground(term, worktreePath, launchCmd)
 	if err != nil {

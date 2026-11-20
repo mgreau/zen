@@ -675,3 +675,10 @@ func TestOpenWindowForeground(t *testing.T) {
 		t.Errorf("OpenWindow on an idle window = %d, %v; want Reused", o, err)
 	}
 }
+
+// tmuxOut is tmuxOutput that returns the error and trims the output.
+func tmuxOut(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	out, err := exec.Command("tmux", args...).Output()
+	return strings.TrimSpace(string(out)), err
+}
