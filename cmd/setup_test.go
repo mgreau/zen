@@ -514,16 +514,15 @@ func TestSetupTmux(t *testing.T) {
 	if _, err := os.Stat(conf); err == nil {
 		t.Error("declined, but the tmux config was written")
 	}
-	if err := setupTmux(bufio.NewScanner(strings.NewReader(""))); err == nil {
-		t.Error("end of input at the prompt = nil, want an error")
-	}
-
 	// Run directly: the settings go in and notify.terminal is turned on.
 	if err := setupTmux(nil); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(conf); !strings.Contains(string(got), "bind W") {
-		t.Errorf("tmux config has no zen block:\n%s", got)
+	if got, _ := os.ReadFile(conf); !strings.Contains(string(got), "source-file") {
+		t.Errorf("tmux config does not read zen's settings:\n%s", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(config.Dir(), "tmux.conf")); !strings.Contains(string(got), "bind W") {
+		t.Errorf("~/.zen/tmux.conf has no zen settings:\n%s", got)
 	}
 	got, _ := os.ReadFile(zenConfig)
 	if !strings.Contains(string(got), "terminal: true") || !strings.Contains(string(got), "# mine") {
