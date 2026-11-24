@@ -147,7 +147,7 @@ func runReview(cmd *cobra.Command, args []string) error {
 	}
 
 	// Ensure the /review-pr prompt is installed for the chosen agent
-	ensureReviewPrompt(ag)
+	ensurePrompts(ag)
 
 	printStack(stack)
 	launchCmd := func(a agent.Agent) string {
