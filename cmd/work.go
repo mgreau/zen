@@ -347,6 +347,7 @@ func runWorkDelete(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	ui.LogSuccess("Removed worktree")
+	forgetTerminalSession(match.Path)
 
 	// Keep or clean session files consistently across all agents.
 	if !keepSessions {
