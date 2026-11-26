@@ -60,8 +60,8 @@ var setupTmuxCmd = &cobra.Command{
 ~/.config/tmux/tmux.conf if only that exists), and reloads it when run inside
 tmux: focus tracking, so zen doesn't notify you about the window you're
 looking at; a marker on windows whose agent waits on you; and prefix + W to
-pick from them. Running it again updates the block and leaves the rest of the
-file alone.`,
+pick from them (replacing any W binding you already have). Running it again
+updates the block and leaves the rest of the file alone.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return setupTmux(nil)
@@ -811,6 +811,9 @@ func setupTmux(scanner *bufio.Scanner) error {
 	} else {
 		fmt.Printf("  tmux reads them when it next starts, or now with: tmux source-file %s\n", short)
 	}
+
+	fmt.Println("  Note: prefix + W now picks a window waiting on you, replacing any W binding you had.")
+	fmt.Println("  To keep yours, bind it again below zen's block.")
 
 	fmt.Println()
 	fmt.Println("For notifications on the computer you ssh from:")

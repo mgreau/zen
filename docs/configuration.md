@@ -346,6 +346,10 @@ set -gF window-status-format '##{?##{==:##{@zen-status},waiting},#[reverse]● #
 bind W choose-tree -Zw -f '#{==:#{@zen-status},waiting}'
 ```
 
+`bind W` replaces any binding you already have for `W`. To keep yours,
+bind it again below zen's block; a re-run of `zen setup tmux` rewrites only
+the block.
+
 zen's marker goes in front of your own `window-status-format`, or tmux's
 default. The block comes last in your config, so it sees a format your
 config sets above it. If a theme sets the format later, put zen's marker in
