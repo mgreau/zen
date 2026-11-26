@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,7 +61,9 @@ type NotifyConfig struct {
 	Events []string `yaml:"events,omitempty"`
 
 	// Terminal turns zen's own notifications for Claude in tmux windows on
-	// or off; unset means on. They replace Claude's built-in ones there,
+	// or off; unset means off, and `zen setup tmux` turns it on, since a
+	// terminal that can't show them would otherwise lose Claude's own
+	// notifications too. They replace Claude's built-in ones there,
 	// naming the worktree or PR and quoting Claude, and reach the computer
 	// you ssh from through tmux. See TerminalEnabled.
 	Terminal *bool `yaml:"terminal,omitempty"`
@@ -92,7 +95,60 @@ var TerminalEvents = []string{
 // TerminalEnabled reports whether zen sends its own notifications for
 // Claude in tmux windows.
 func (n NotifyConfig) TerminalEnabled() bool {
-	return n.Terminal == nil || *n.Terminal
+	return n.Terminal != nil && *n.Terminal
+}
+
+// EnableTerminalNotify sets notify.terminal to true in the config file at
+// path, keeping the rest of the file, comments included. It leaves a value
+// the file already sets, true or false, as it is, and reports whether it
+// changed the file. A missing file is not an error: there is nothing to turn on.
+func EnableTerminalNotify(path string) (bool, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return false, err
+	}
+	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return false, fmt.Errorf("%s is not a YAML mapping", path)
+	}
+	root := doc.Content[0]
+	mapping := func(m *yaml.Node, key string) *yaml.Node {
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			if m.Content[i].Value == key {
+				return m.Content[i+1]
+			}
+		}
+		return nil
+	}
+	notify := mapping(root, "notify")
+	if notify == nil || (notify.Kind == yaml.ScalarNode && notify.Tag == "!!null") {
+		notify = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "notify"}, notify)
+	}
+	if notify.Kind != yaml.MappingNode {
+		return false, fmt.Errorf("notify in %s is not a mapping", path)
+	}
+	if mapping(notify, "terminal") != nil {
+		return false, nil
+	}
+	notify.Content = append(notify.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "terminal"},
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"})
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return false, err
+	}
+	mode := fs.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	}
+	return true, os.WriteFile(path, out, mode)
 }
 
 // UnknownTerminalEvents returns the notify.terminal_events values zen doesn't

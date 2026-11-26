@@ -808,3 +808,52 @@ func TestLoadTerminalEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestTerminalNotifyDefaultsOff(t *testing.T) {
+	var n NotifyConfig
+	if n.TerminalEnabled() {
+		t.Error("notify.terminal unset = on, want off until zen setup tmux turns it on")
+	}
+	on, off := true, false
+	if !(NotifyConfig{Terminal: &on}).TerminalEnabled() || (NotifyConfig{Terminal: &off}).TerminalEnabled() {
+		t.Error("an explicit notify.terminal is not honored")
+	}
+}
+
+func TestEnableTerminalNotify(t *testing.T) {
+	write := func(content string) string {
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for name, tc := range map[string]struct {
+		in      string
+		changed bool
+		want    string // substring of the result
+	}{
+		"no notify section": {"# mine\nterminal: tmux\n", true, "notify:\n    terminal: true"},
+		"notify without it": {"notify:\n  command: echo hi\n", true, "terminal: true"},
+		"explicitly false":  {"notify:\n  terminal: false\n", false, "terminal: false"},
+		"already true":      {"notify:\n  terminal: true\n", false, "terminal: true"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := write(tc.in)
+			changed, err := EnableTerminalNotify(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _ := os.ReadFile(p)
+			if changed != tc.changed || !strings.Contains(string(got), tc.want) {
+				t.Errorf("changed = %v, file:\n%s\nwant changed = %v and %q", changed, got, tc.changed, tc.want)
+			}
+			if tc.in[0] == '#' && !strings.Contains(string(got), "# mine") {
+				t.Errorf("comment lost:\n%s", got)
+			}
+		})
+	}
+	if changed, err := EnableTerminalNotify(filepath.Join(t.TempDir(), "missing.yaml")); changed || err != nil {
+		t.Errorf("missing file = %v, %v, want no change and no error", changed, err)
+	}
+}

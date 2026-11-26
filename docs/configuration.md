@@ -387,8 +387,9 @@ for a PR review its repo, number, and title, such as
 `Claude · app#1042 · Add pagination to ListUsers`.
 
 zen does this with its own hook (`zen hook notify`), passed with the other
-hooks. It turns off Claude's own notifications for those sessions only, so
-you don't get each one twice; your Claude settings are not changed. With
+hooks. It is off until `zen setup tmux` turns it on (`notify.terminal: true`),
+because a terminal that can't show OSC 9 or 777, such as Terminal.app or
+Alacritty, would lose Claude's notifications entirely. Once on, it turns off Claude's own notifications for those sessions only, so you don't get each one twice; your Claude settings are not changed. With
 tmux's `focus-events` on, as `zen setup tmux` sets it, there's no notification
 for the window you're looking at in a focused terminal. Claude's reply can
 quote untrusted text, so zen drops control and invisible formatting
@@ -396,7 +397,7 @@ characters from it before it reaches your terminal.
 
 ```yaml
 notify:
-  terminal: true            # false: no zen notifications; Claude keeps its own
+  terminal: true            # the default is false; `zen setup tmux` sets it to true
   terminal_events: [stop, stop_failure, permission_prompt, elicitation_dialog]   # the default
   terminal_sequence: auto   # or osc777 (Ghostty), osc9 (iTerm2 and others)
 ```

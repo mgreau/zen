@@ -119,12 +119,13 @@ func TestAgentFor(t *testing.T) {
 	if got := AgentFor(&TmuxTerminal{}, ag, config.NotifyConfig{}).StartCommand("", ""); !strings.Contains(got, "--settings") {
 		t.Errorf("tmux: %q, want the status hooks", got)
 	}
-	off := false
-	if got := AgentFor(&TmuxTerminal{}, ag, config.NotifyConfig{Terminal: &off}).StartCommand("", ""); strings.Contains(got, "hook notify") {
-		t.Errorf("tmux with notify.terminal off: %q, want no notify hook", got)
+	// Off unless set: zen's notifications replace Claude's own.
+	if got := AgentFor(&TmuxTerminal{}, ag, config.NotifyConfig{}).StartCommand("", ""); strings.Contains(got, "hook notify") {
+		t.Errorf("tmux with notify.terminal unset: %q, want no notify hook", got)
 	}
-	if got := AgentFor(&TmuxTerminal{}, ag, config.NotifyConfig{}).StartCommand("", ""); !strings.Contains(got, "hook notify") {
-		t.Errorf("tmux: %q, want the notify hook", got)
+	on := true
+	if got := AgentFor(&TmuxTerminal{}, ag, config.NotifyConfig{Terminal: &on}).StartCommand("", ""); !strings.Contains(got, "hook notify") {
+		t.Errorf("tmux with notify.terminal on: %q, want the notify hook", got)
 	}
 	if got := AgentFor(&ITermTerminal{}, ag, config.NotifyConfig{}).StartCommand("", ""); got != "claude" {
 		t.Errorf("iTerm: %q, want no hooks", got)

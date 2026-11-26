@@ -812,6 +812,20 @@ func setupTmux(scanner *bufio.Scanner) error {
 		fmt.Printf("  tmux reads them when it next starts, or now with: tmux source-file %s\n", short)
 	}
 
+	// zen's notifications replace Claude's own in tmux windows, so they are
+	// off until this turns them on: a terminal that can't show them would
+	// lose Claude's too.
+	configPath := filepath.Join(config.Dir(), "config.yaml")
+	if on, err := config.EnableTerminalNotify(configPath); err != nil {
+		ui.LogWarn(fmt.Sprintf("turning on notify.terminal in %s: %v", configPath, err))
+	} else if on {
+		ui.LogSuccess("Turned on notify.terminal in " + ui.ShortenHome(configPath, homeDir()))
+		fmt.Println("  zen now sends Claude's notifications from tmux windows, in place of Claude's own.")
+		fmt.Println("  Your terminal has to show them (see below); set notify.terminal: false to go back.")
+	} else if c, err := config.Load(); err == nil && !c.Notify.TerminalEnabled() {
+		fmt.Println("  notify.terminal is false in config.yaml: left as it is, so Claude keeps its own notifications.")
+	}
+
 	fmt.Println("  Note: prefix + W now picks a window waiting on you, replacing any W binding you had.")
 	fmt.Println("  To keep yours, bind it again below zen's block.")
 
