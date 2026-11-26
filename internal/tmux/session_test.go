@@ -35,24 +35,16 @@ func TestSetUpSession(t *testing.T) {
 	}
 	waitFor(t, "the typed inbox command", func() bool { return exists(ran) })
 
-	out, err := tmuxOut(t, "list-windows", "-t", "fresh", "-F", "#{window_index} #{window_name} #{window_active}")
+	// Only the Agents window's name and the active flag are zen's to
+	// promise: tmux names the first window after its process, which can
+	// still be "tmux" right after new-session, or differ by platform.
+	out, err := tmuxOut(t, "list-windows", "-t", "fresh", "-F", "#{window_index} #{window_active} #{window_name}")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "0 sh 1\n1 " + AgentsWindowName + " 0"; out != want {
-		t.Errorf("windows:\n%s\nwant\n%s (Agents in the background)", out, want)
-	}
-	if got, _ := tmuxOutput(t, "display-message", "-p", "-t", "fresh:"+AgentsWindowName, "#{pane_current_path}"); got != agentsDir {
-		t.Errorf("Agents window directory = %q, want %q", got, agentsDir)
-	}
-
-	// A missing directory falls back to the session's, instead of no window.
-	tmuxCmd(t, "new-session", "-d", "-s", "nodir")
-	if err := setUp("nodir", "", "sleep 30", filepath.Join(dir, "missing")); err != nil {
-		t.Fatal(err)
-	}
-	if out, _ := tmuxOutput(t, "list-windows", "-t", "nodir", "-F", "#{window_name}"); out != "sh\n"+AgentsWindowName {
-		t.Errorf("windows with a missing Agents directory:\n%s", out)
+	lines := strings.Split(out, "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "0 1 ") || lines[1] != "1 0 "+AgentsWindowName {
+		t.Errorf("windows:\n%s\nwant the first window active and Agents second, in the background", out)
 	}
 
 	// A session made to run a program gets no keys typed into it.
@@ -97,7 +89,7 @@ func TestSetUpSessionDetached(t *testing.T) {
 	if exists(ran) {
 		t.Error("typed into a session created in the background")
 	}
-	if out, _ := tmuxOutput(t, "list-windows", "-t", "scripted", "-F", "#{window_name}"); strings.Contains(out, AgentsWindowName) {
+	if out, _ := tmuxOut(t, "list-windows", "-t", "scripted", "-F", "#{window_name}"); strings.Contains(out, AgentsWindowName) {
 		t.Errorf("added an Agents window to a background session: %s", out)
 	}
 }

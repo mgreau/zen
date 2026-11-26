@@ -880,7 +880,7 @@ func setupTmux(scanner *bufio.Scanner) error {
 	}
 
 	fmt.Println("  Note: prefix + W now picks a window waiting on you, replacing any W binding you had.")
-	fmt.Println("  To keep yours, bind it again below zen's block.")
+	fmt.Println("  To keep yours, bind it again below zen's line in your tmux config.")
 
 	// What new sessions get. zen setup has just written the config; for zen
 	// setup tmux, it is whatever config.yaml says.

@@ -172,14 +172,16 @@ func TestWithBlockOrphanBeforeBlock(t *testing.T) {
 func TestInstallConfUserError(t *testing.T) {
 	dir := t.TempDir()
 	zenConf := filepath.Join(dir, "zen.conf")
-	readOnly := filepath.Join(dir, "ro")
-	if err := os.Mkdir(readOnly, 0o555); err != nil {
+	// A regular file as the parent fails for root too, which can write into
+	// a read-only directory.
+	notDir := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(notDir, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := InstallConf(filepath.Join(readOnly, "tmux.conf"), zenConf, "/usr/bin/zen")
+	_, err := InstallConf(filepath.Join(notDir, "tmux.conf"), zenConf, "/usr/bin/zen")
 	var userErr *UserConfError
 	if !errors.As(err, &userErr) {
-		t.Fatalf("InstallConf into a read-only directory = %v, want a UserConfError", err)
+		t.Fatalf("InstallConf under a regular file = %v, want a UserConfError", err)
 	}
 	if _, err := os.Stat(zenConf); err != nil {
 		t.Errorf("zen's own settings were not written first: %v", err)
