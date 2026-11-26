@@ -56,9 +56,9 @@ type Config struct {
 // no need to run setup again.
 type TmuxConfig struct {
 	// FirstWindowCommand is typed into the first window of each new
-	// session, such as "zen dashboard". Unset means "zen inbox"; empty
-	// means nothing. See FirstWindow.
-	FirstWindowCommand *string `yaml:"first_window_command,omitempty"`
+	// session, such as "zen inbox" or "zen dashboard". Unset or empty means
+	// nothing: it is opt-in, since it types into your terminal.
+	FirstWindowCommand string `yaml:"first_window_command,omitempty"`
 	// AgentsWindow also opens an "Agents" window in the background.
 	AgentsWindow bool `yaml:"agents_window,omitempty"`
 	// AgentsWindowCommand runs in the Agents window, such as "claude".
@@ -75,12 +75,14 @@ type TmuxConfig struct {
 const DefaultAgentsWindowDir = "~/git"
 
 // FirstWindow returns the command typed into each new session's first
-// window, or "" for none. zen is how to run zen, for the default.
+// window, or "" for none. A command that starts with "zen " is run as zen
+// is run from a shell, given as zen, since zen may not be on PATH.
 func (t TmuxConfig) FirstWindow(zen string) string {
-	if t.FirstWindowCommand == nil {
-		return zen + " inbox"
+	cmd := strings.TrimSpace(t.FirstWindowCommand)
+	if rest, ok := strings.CutPrefix(cmd, "zen "); ok {
+		return zen + " " + rest
 	}
-	return strings.TrimSpace(*t.FirstWindowCommand)
+	return cmd
 }
 
 // AgentsWindowCmd returns the command for the Agents window, or "" when it

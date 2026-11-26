@@ -74,7 +74,7 @@ slack:
 
 # What each new tmux session gets, with terminal: tmux. See "New tmux sessions".
 tmux:
-  first_window_command: zen inbox
+  first_window_command: ""   # opt-in, e.g. zen inbox
   agents_window: false
   agents_window_dir: ~/git
 
@@ -362,15 +362,16 @@ Each new tmux session gets, as `config.yaml` says:
 
 ```yaml
 tmux:
-  first_window_command: zen inbox  # the default; "" types nothing
+  first_window_command: zen inbox  # off by default; set it to type a command
   agents_window: false             # the default; true opens an Agents window
   agents_window_command: claude    # default: claude agents, or codex agents
   agents_window_dir: ~/git         # the default
 ```
 
-- `first_window_command` is typed into the session's first window, so the
-  window stays an ordinary prompt afterwards: `zen inbox` shows what needs
-  you, `zen dashboard` everything you have going. It's only typed into a
+- `first_window_command` is typed into the session's first window. It is off
+  until you set it, since it types into your terminal. The window stays an
+  ordinary prompt afterwards: `zen inbox` shows what needs you, `zen
+  dashboard` everything you have going. It's only typed into a
   session you open from a terminal (`tmux new`, `tmux new -A`) that is a lone
   shell. Sessions a script or tool creates in the background (`tmux new -d`)
   are left alone, since the script may type into them itself; so are a

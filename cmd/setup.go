@@ -582,17 +582,13 @@ func runInteractiveSetup(opts setupOptions) error {
 		fmt.Println()
 		fmt.Println("Each new tmux session can start with a command in its first window, and")
 		fmt.Println("an Agents window. You can change these later in the tmux section of config.yaml.")
-		// The default stays unset, so zen can type its full path when it
-		// isn't on PATH (see TmuxConfig.FirstWindow).
-		first, err := prompt(scanner, "Command for the first window (none for nothing)", "zen inbox")
+		// Opt-in: typing into every new session is something to ask for.
+		first, err := prompt(scanner, "Command for the first window, such as zen inbox (none for nothing)", "none")
 		if err != nil {
 			return err
 		}
-		switch first = strings.TrimSpace(first); {
-		case strings.EqualFold(first, "none"):
-			tmuxCfg.FirstWindowCommand = new(string)
-		case first != "zen inbox":
-			tmuxCfg.FirstWindowCommand = &first
+		if first = strings.TrimSpace(first); !strings.EqualFold(first, "none") {
+			tmuxCfg.FirstWindowCommand = first
 		}
 		tmuxCfg.AgentsWindow = askYesNo(scanner, "Also open an Agents window in each new session?", false)
 		if tmuxCfg.AgentsWindow {

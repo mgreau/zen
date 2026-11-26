@@ -801,10 +801,10 @@ func TestTmuxConfig(t *testing.T) {
 		t.Errorf("absolute agents dir = %q", got)
 	}
 
-	// An explicit empty first-window command means none, unlike unset.
+	// The first-window command is opt-in: unset types nothing.
 	dir := t.TempDir()
 	t.Setenv("ZEN_HOME", dir)
-	yml := "tmux:\n  first_window_command: \"\"\n  agents_window: true\n"
+	yml := "tmux:\n  agents_window: true\n"
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(yml), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -813,10 +813,10 @@ func TestTmuxConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := cfg.Tmux.FirstWindow("zen"); got != "" {
-		t.Errorf("first_window_command: \"\" gave %q, want none", got)
+		t.Errorf("unset first_window_command gave %q, want none", got)
 	}
-	if got := (TmuxConfig{}).FirstWindow("zen"); got != "zen inbox" {
-		t.Errorf("unset first window = %q, want zen inbox", got)
+	if got := (TmuxConfig{FirstWindowCommand: "zen inbox"}).FirstWindow("/opt/bin/zen"); got != "/opt/bin/zen inbox" {
+		t.Errorf("first window = %q, want zen's full path", got)
 	}
 	if !cfg.Tmux.AgentsWindow {
 		t.Error("agents_window: true did not load")

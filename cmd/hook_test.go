@@ -111,19 +111,19 @@ func TestRunHookNotify(t *testing.T) {
 }
 
 func TestSessionCommands(t *testing.T) {
-	none, dashboard := "", "zen dashboard"
+	dashboard := "zen dashboard"
 	tests := []struct {
 		name                string
 		cfg                 config.Config
 		wantFirst, wantAgts string
 	}{
-		{"defaults", config.Config{Agent: "claude"}, "zen inbox", ""},
-		{"own first command", config.Config{Agent: "claude", Tmux: config.TmuxConfig{FirstWindowCommand: &dashboard}}, "zen dashboard", ""},
-		{"no first command", config.Config{Agent: "claude", Tmux: config.TmuxConfig{FirstWindowCommand: &none}}, "", ""},
-		{"agents window", config.Config{Agent: "claude", Tmux: config.TmuxConfig{AgentsWindow: true}}, "zen inbox", "claude agents"},
-		{"codex", config.Config{Agent: "codex", Tmux: config.TmuxConfig{AgentsWindow: true}}, "zen inbox", "codex agents"},
-		{"own agents command", config.Config{Agent: "claude", Tmux: config.TmuxConfig{AgentsWindow: true, AgentsWindowCommand: "claude"}}, "zen inbox", "claude"},
-		{"agents command, window off", config.Config{Agent: "claude", Tmux: config.TmuxConfig{AgentsWindowCommand: "claude"}}, "zen inbox", ""},
+		{"defaults", config.Config{Agent: "claude"}, "", ""},
+		{"own first command", config.Config{Agent: "claude", Tmux: config.TmuxConfig{FirstWindowCommand: dashboard}}, "zen dashboard", ""},
+		{"not zen's command", config.Config{Agent: "claude", Tmux: config.TmuxConfig{FirstWindowCommand: "ls"}}, "ls", ""},
+		{"agents window", config.Config{Agent: "claude", Tmux: config.TmuxConfig{AgentsWindow: true}}, "", "claude agents"},
+		{"codex", config.Config{Agent: "codex", Tmux: config.TmuxConfig{AgentsWindow: true}}, "", "codex agents"},
+		{"own agents command", config.Config{Agent: "claude", Tmux: config.TmuxConfig{AgentsWindow: true, AgentsWindowCommand: "claude"}}, "", "claude"},
+		{"agents command, window off", config.Config{Agent: "claude", Tmux: config.TmuxConfig{AgentsWindowCommand: "claude"}}, "", ""},
 	}
 	for _, tt := range tests {
 		first, agents := sessionCommands(&tt.cfg, "zen")
