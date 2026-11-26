@@ -75,7 +75,7 @@ slack:
 # Run a command for each daemon notification, e.g. to push it to your phone.
 # See "Push notifications" below.
 notify:
-  command: 'curl -fsS -d "$ZEN_MESSAGE" https://ntfy.sh/<random-topic>'
+  command: 'curl -fsS --data-raw "$ZEN_MESSAGE" https://ntfy.sh/<random-topic>'
   events: [session-waiting]
 ```
 
@@ -384,12 +384,14 @@ apps for the Mac and the phone:
 ```yaml
 notify:
   # Use a long random topic: anyone who knows it can read the messages.
-  command: 'curl -fsS -H "Title: $ZEN_TITLE" -d "$ZEN_MESSAGE" https://ntfy.sh/zen-k3v9q2xw7'
+  command: 'curl -fsS -H "Title: $ZEN_TITLE" --data-raw "$ZEN_MESSAGE" https://ntfy.sh/zen-k3v9q2xw7'
   events: [session-waiting]   # optional; empty means every event
 ```
 
 The command runs through `/bin/sh` with the notification in its environment.
-Quote these variables, as above, rather than pasting them into the command:
+Quote these variables, as above, rather than pasting them into the command.
+Send the message with `--data-raw`, not `-d`: a PR title is written by someone
+else, and curl reads `-d @file` as "upload that file".
 
 | Variable | Contents |
 |---|---|
@@ -399,7 +401,9 @@ Quote these variables, as above, rather than pasting them into the command:
 | `ZEN_SUBTITLE` | The subtitle, such as the model or the repo; may be empty |
 | `ZEN_RESUME` | The zen command that opens the worktree, for `session-waiting` and `worktree-ready` |
 
-`events` limits the command to those events. A command that fails, or runs
+`events` limits the command to those events. The command runs in the
+background, one at a time and in order, so a slow one never holds up the
+daemon. A command that fails, or runs
 longer than 30 seconds, is logged in the daemon log (`zen watch logs`). The
 desktop notification is still sent either way.
 

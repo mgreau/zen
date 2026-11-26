@@ -113,3 +113,23 @@ func TestDeliverHeadless(t *testing.T) {
 		t.Errorf("deliver with a failing notifier and a push = %v, want nil", err)
 	}
 }
+
+// A hung push command must not hold up the caller: it is the daemon loop.
+func TestDeliverDoesNotWaitForPush(t *testing.T) {
+	bin := t.TempDir()
+	os.WriteFile(filepath.Join(bin, "notify-send"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	oldTimeout := pushTimeout
+	pushTimeout = 3 * time.Second
+	t.Cleanup(func() { pushTimeout = oldTimeout })
+	Configure("exec sleep 5", nil)
+	t.Cleanup(func() { Configure("", nil) })
+
+	start := time.Now()
+	if err := deliver(note{event: EventWaiting, title: "t", message: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("deliver took %v with a hung push command, want it to return at once", d)
+	}
+}

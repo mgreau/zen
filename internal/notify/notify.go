@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"runtime"
@@ -68,7 +69,15 @@ type note struct {
 	clickToResume                   bool   // run resume when the desktop notification is clicked
 }
 
-// deliver shows n on the desktop and runs the push command, if any.
+// pushQueue feeds the one goroutine that runs push commands, so a slow
+// command delays only later pushes, never the daemon loop that sent the
+// notification. It is bounded: a push that finds it full is dropped.
+var (
+	pushQueue      = make(chan note, 32)
+	pushWorkerOnce sync.Once
+)
+
+// deliver shows n on the desktop and queues the push command, if any.
 func deliver(n note) error {
 	var desktop error
 	if n.clickToResume {
@@ -76,14 +85,34 @@ func deliver(n note) error {
 	} else {
 		desktop = Send(n.title, n.message, n.subtitle)
 	}
-	pushed, err := push(n)
-	if pushed && err == nil {
-		// The notification arrived. A desktop that can't show it, as on a
-		// host you ssh into (no notify-send, or no D-Bus session), is what
-		// the push command is for: not an error each time.
-		desktop = nil
+	if !pushApplies(n) {
+		return desktop
 	}
-	return errors.Join(desktop, err)
+	// A desktop that can't show the notification, as on a host you ssh into
+	// (no notify-send, or no D-Bus session), is what the push command is
+	// for: not an error each time. A push that fails later is logged.
+	pushWorkerOnce.Do(func() { go pushWorker() })
+	select {
+	case pushQueue <- n:
+	default:
+		return errors.Join(desktop, errors.New("notify command: queue full, push dropped"))
+	}
+	return nil
+}
+
+func pushWorker() {
+	for n := range pushQueue {
+		if _, err := push(n); err != nil {
+			log.Print(err)
+		}
+	}
+}
+
+// pushApplies reports whether a push command is configured for n's event.
+func pushApplies(n note) bool {
+	pushMu.Lock()
+	defer pushMu.Unlock()
+	return pushCommand != "" && (len(pushEvents) == 0 || slices.Contains(pushEvents, n.event))
 }
 
 // push runs the configured push command for n, and reports whether it ran:
