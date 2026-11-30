@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mgreau/zen/internal/agent"
+	"github.com/mgreau/zen/internal/filelock"
 	"gopkg.in/yaml.v3"
 )
 
@@ -606,16 +607,45 @@ func (c *Config) ConfiguredRepo(full string) (string, bool) {
 	return "", false
 }
 
-// AddRepo registers short → rc in ~/.zen/config.yaml, editing the YAML
-// document in place so comments and formatting the user added survive.
+// AddRepo registers short → rc in ~/.zen/config.yaml. It edits the parsed
+// YAML document, so comments survive, but the file is re-serialised: blank
+// lines are dropped and indentation is normalised to two spaces.
 // It reports whether the file was modified: false means an identical entry
 // already exists. A short name or full name that is already configured with
 // different values is an error rather than a silent overwrite.
+//
+// A symlinked config (stow, chezmoi, home-manager) is followed and the
+// target edited, so the link and the dotfiles copy stay in step. A read-only
+// target, such as a file in the Nix store, is refused with the entry to add
+// at its source, rather than replaced by a local copy.
+//
+// The read-modify-write runs under a cross-process lock next to the target,
+// so concurrent `zen repo add` runs and first-use prompts cannot lose each
+// other's entries.
 func AddRepo(short string, rc RepoConfig) (bool, error) {
 	yamlPath := Path()
-	data, err := os.ReadFile(yamlPath)
+	target, err := filepath.EvalSymlinks(yamlPath)
 	if err != nil {
 		return false, fmt.Errorf("config file not found: %s\nRun 'zen setup' to create it", yamlPath)
+	}
+	fi, err := os.Stat(target)
+	if err != nil {
+		return false, fmt.Errorf("stat %s: %w", target, err)
+	}
+	rc.BasePath = collapseHome(rc.BasePath)
+	if fi.Mode().Perm()&0o200 == 0 {
+		return false, readOnlyConfigError(yamlPath, target, short, rc)
+	}
+
+	lock, err := filelock.Acquire(filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".zen.lock"))
+	if err != nil {
+		return false, err
+	}
+	defer lock.Release()
+
+	data, err := os.ReadFile(target)
+	if err != nil {
+		return false, fmt.Errorf("reading %s: %w", target, err)
 	}
 
 	existing := &Config{}
@@ -623,7 +653,6 @@ func AddRepo(short string, rc RepoConfig) (bool, error) {
 		return false, fmt.Errorf("parsing %s: %w", yamlPath, err)
 	}
 
-	rc.BasePath = collapseHome(rc.BasePath)
 	if prev, ok := existing.Repos[short]; ok {
 		if prev.FullName == rc.FullName && expandHome(prev.BasePath) == expandHome(rc.BasePath) {
 			return false, nil
@@ -666,21 +695,51 @@ func AddRepo(short string, rc RepoConfig) (bool, error) {
 		return false, fmt.Errorf("marshalling config: %w", err)
 	}
 
-	// Write via a temp file + rename so an interrupted write can never
-	// truncate the config, keeping the file's original permissions.
-	fi, err := os.Stat(yamlPath)
-	if err != nil {
-		return false, fmt.Errorf("stat %s: %w", yamlPath, err)
-	}
-	tmpPath := yamlPath + ".tmp"
-	if err := os.WriteFile(tmpPath, []byte(buf.String()), fi.Mode().Perm()); err != nil {
-		return false, fmt.Errorf("writing %s: %w", tmpPath, err)
-	}
-	if err := os.Rename(tmpPath, yamlPath); err != nil {
-		os.Remove(tmpPath)
-		return false, fmt.Errorf("replacing %s: %w", yamlPath, err)
+	if err := writeFileAtomic(target, []byte(buf.String()), fi.Mode().Perm()); err != nil {
+		return false, err
 	}
 	return true, nil
+}
+
+// readOnlyConfigError explains why a read-only config was not edited and
+// gives the entry to add where the file is generated from.
+func readOnlyConfigError(yamlPath, target, short string, rc RepoConfig) error {
+	where := yamlPath + " is read-only"
+	if target != yamlPath {
+		where = fmt.Sprintf("%s is a symlink to %s, which is read-only", yamlPath, target)
+	}
+	return fmt.Errorf("%s; zen will not replace it with a copy. Add this under repos: in the file it is generated from:\n\n  %s:\n    full_name: %s\n    base_path: %s",
+		where, short, rc.FullName, rc.BasePath)
+}
+
+// writeFileAtomic replaces path with data via a uniquely named temp file in
+// the same directory and a rename, so a crash never leaves a truncated file
+// and two writers never share a temp file.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("writing next to %s: %w", path, err)
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return fmt.Errorf("writing %s: %w", tmpPath, err)
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return fmt.Errorf("chmod %s: %w", tmpPath, err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("writing %s: %w", tmpPath, err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("replacing %s: %w", path, err)
+	}
+	return nil
 }
 
 // findOrCreateMapping returns the value node for key in the mapping root,

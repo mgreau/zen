@@ -1,9 +1,11 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -943,8 +945,120 @@ func TestAddRepoPreservesFileMode(t *testing.T) {
 	if fi.Mode().Perm() != 0o600 {
 		t.Errorf("config mode = %o, want 600 preserved", fi.Mode().Perm())
 	}
-	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
-		t.Error("temp file should not be left behind")
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".config.yaml.tmp-*")); len(left) != 0 {
+		t.Errorf("temp files left behind: %v", left)
+	}
+}
+
+// symlinkedConfig points ~/.zen/config.yaml at a file in a separate
+// dotfiles directory, as stow, chezmoi and home-manager do, and returns the
+// link and its target.
+func symlinkedConfig(t *testing.T, content string, mode os.FileMode) (link, target string) {
+	t.Helper()
+	link = writeTestConfig(t, "")
+	dotfiles := t.TempDir()
+	target = filepath.Join(dotfiles, "zen-config.yaml")
+	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, mode); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(target, 0o644) })
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	return link, target
+}
+
+func TestAddRepoFollowsSymlinkedConfig(t *testing.T) {
+	link, target := symlinkedConfig(t, "# dotfiles\nrepos: {}\n", 0o640)
+
+	if _, err := AddRepo("zen", RepoConfig{FullName: "mgreau/zen", BasePath: "~/src"}); err != nil {
+		t.Fatalf("AddRepo: %v", err)
+	}
+
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("config.yaml is no longer a symlink (err %v)", err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "mgreau/zen") || !strings.Contains(string(data), "# dotfiles") {
+		t.Errorf("target not edited in place, got:\n%s", data)
+	}
+	if fi, _ := os.Stat(target); fi.Mode().Perm() != 0o640 {
+		t.Errorf("target mode = %o, want 640 preserved", fi.Mode().Perm())
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(link), "*.tmp-*")); len(left) != 0 {
+		t.Errorf("temp files left next to the link: %v", left)
+	}
+}
+
+func TestAddRepoRefusesReadOnlySymlinkTarget(t *testing.T) {
+	const content = "repos: {}\n"
+	link, target := symlinkedConfig(t, content, 0o444)
+
+	_, err := AddRepo("zen", RepoConfig{FullName: "mgreau/zen", BasePath: "~/src"})
+	if err == nil {
+		t.Fatal("AddRepo should refuse a read-only symlink target")
+	}
+	for _, want := range []string{target, "read-only", "full_name: mgreau/zen", "base_path: ~/src"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q should mention %q", err, want)
+		}
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Error("the symlink must be left in place")
+	}
+	if data, _ := os.ReadFile(target); string(data) != content {
+		t.Errorf("target changed to:\n%s", data)
+	}
+}
+
+func TestAddRepoRefusesReadOnlyFile(t *testing.T) {
+	path := writeTestConfig(t, "repos: {}\n")
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(path, 0o644) })
+
+	_, err := AddRepo("zen", RepoConfig{FullName: "mgreau/zen", BasePath: "~/src"})
+	if err == nil || !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("AddRepo error = %v, want a read-only refusal", err)
+	}
+}
+
+// TestAddRepoConcurrent checks that concurrent registrations do not lose
+// each other's entries. Each AddRepo opens its own lock file descriptor, so
+// the flock excludes goroutines the same way it excludes processes.
+func TestAddRepoConcurrent(t *testing.T) {
+	writeTestConfig(t, "repos: {}\n")
+
+	const n = 8
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			name := fmt.Sprintf("repo%d", i)
+			if _, err := AddRepo(name, RepoConfig{FullName: "owner/" + name, BasePath: "~/src"}); err != nil {
+				t.Errorf("AddRepo(%s): %v", name, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Repos) != n {
+		t.Errorf("got %d repos after %d concurrent AddRepo calls, want %d: %v", len(cfg.Repos), n, n, cfg.RepoNames())
 	}
 }
 
