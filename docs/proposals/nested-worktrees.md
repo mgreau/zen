@@ -92,13 +92,15 @@ single resolution seam:
 
 ```go
 // Resolve returns the on-disk path for a worktree. An existing worktree is
-// located through git, wherever it happens to live; the configured layout
+// located through git at either layout's path; the configured layout
 // decides only where a new one will be created.
 func Resolve(cfg *config.Config, repo, name string) string
 ```
 
 `Resolve` consults the registered worktrees first and falls back to the
-configured layout only when nothing is registered. Every one of the seven
+configured layout only when nothing is registered at either layout's path.
+A same-named worktree anywhere else was not created by zen and is ignored,
+as it is today. Every one of the seven
 sites goes through it. Mixed layouts then work by construction, in both
 directions, which is what makes the config key safe and the change
 reversible.
