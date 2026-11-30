@@ -216,9 +216,9 @@ func (r *SlackReconciler) Reconcile(ctx context.Context, key string, _ workqueue
 // its stack does not resolve. The daemon log is the only other record, and a
 // value that works from the shell can fail here: the daemon resolves bare
 // names on its own PATH and relative paths against its own working
-// directory. Sent once per task and distinct error, since the dispatcher
-// retries the task on every dispatch tick until it succeeds or runs out of
-// retries.
+// directory. The task is not retried and its message is already in the
+// seen set, so the DM says to react on a new message once the key is fixed.
+// Sent once per task and distinct error.
 func (r *SlackReconciler) notifyStackFailure(ctx context.Context, key, channelID, messageTS string, err error) {
 	r.stackFailuresMu.Lock()
 	if r.stackFailures == nil {
@@ -255,7 +255,7 @@ func stackFailureMessage(permalink string, err error) string {
 	} else {
 		fmt.Fprintf(&b, ": %v.", err)
 	}
-	b.WriteString("\n\nThe watch daemon resolves a bare name on its own PATH and a relative path against its own working directory, so a value that works in your shell can fail here. Set an absolute path or `~/...` for that key.")
+	b.WriteString("\n\nThe watch daemon resolves a bare name on its own PATH and a relative path against its own working directory, so a value that works in your shell can fail here. Set an absolute path or `~/...` for that key.\n\nThis message won't be picked up again, even if you re-add the reaction. After fixing it, react on a new message to start the task.")
 	if permalink != "" {
 		fmt.Fprintf(&b, "\nThread: %s", permalink)
 	}

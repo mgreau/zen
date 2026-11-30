@@ -269,7 +269,7 @@ func TestSlackReconcile_BadStackDMsOncePerError(t *testing.T) {
 	if dms[0].channel != "U1" {
 		t.Errorf("DM sent to %q, want the user U1", dms[0].channel)
 	}
-	for _, want := range []string{"`app-work`", "`repos.mono.stack`", "not found on PATH", "absolute path", "https://slack.example/archives/C1/p1"} {
+	for _, want := range []string{"`app-work`", "`repos.mono.stack`", "not found on PATH", "absolute path", "react on a new message", "https://slack.example/archives/C1/p1"} {
 		if !strings.Contains(dms[0].text, want) {
 			t.Errorf("DM %q does not mention %q", dms[0].text, want)
 		}
