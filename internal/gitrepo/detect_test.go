@@ -136,6 +136,31 @@ func TestDetectPrefersUpstream(t *testing.T) {
 	}
 }
 
+// TestDetectIgnoresInsteadOfRewrites covers a git config that rewrites
+// github.com to a mirror or proxy. The rewrite applies to fetches, but the
+// remote is still the github.com repo, so Detect must read the configured URL.
+func TestDetectIgnoresInsteadOfRewrites(t *testing.T) {
+	base := tempDir(t)
+	clone := filepath.Join(base, "zen")
+	if err := exec.Command("mkdir", clone).Run(); err != nil {
+		t.Fatal(err)
+	}
+	initRepo(t, clone, map[string]string{
+		"origin":   "git@github.com:imkarrer/zen.git",
+		"upstream": "https://github.com/mgreau/zen.git",
+	})
+	run(t, clone, "config", "url.http://github/.insteadOf", "https://github.com/")
+	run(t, clone, "config", "--add", "url.http://github/.insteadOf", "git@github.com:")
+
+	info, err := Detect(clone)
+	if err != nil {
+		t.Fatalf("Detect: %v", err)
+	}
+	if info.FullName != "mgreau/zen" || info.Remote != "upstream" {
+		t.Errorf("Detect = %s from %s, want mgreau/zen from upstream", info.FullName, info.Remote)
+	}
+}
+
 func TestDetectFromSubdirectory(t *testing.T) {
 	base := tempDir(t)
 	clone := filepath.Join(base, "zen")

@@ -37,11 +37,14 @@ func Detect(dir string) (Info, error) {
 		return Info{}, fmt.Errorf("%s is a linked worktree — run this from the main clone", root)
 	}
 
+	// Read the URL as configured, not through `git remote get-url`, which
+	// applies url.<base>.insteadOf rewrites: a rewrite to a mirror or proxy
+	// would hide the github.com URL ParseRemote needs.
 	remote := "upstream"
-	remoteURL, err := gitOutput(root, "remote", "get-url", "upstream")
+	remoteURL, err := gitOutput(root, "config", "--get", "remote.upstream.url")
 	if err != nil {
 		remote = "origin"
-		remoteURL, err = gitOutput(root, "remote", "get-url", "origin")
+		remoteURL, err = gitOutput(root, "config", "--get", "remote.origin.url")
 		if err != nil {
 			return Info{}, fmt.Errorf("no upstream or origin remote in %s", root)
 		}
