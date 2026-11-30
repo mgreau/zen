@@ -354,3 +354,21 @@ func TestFindSessionsSkipsOtherDirectoriesSharingTheName(t *testing.T) {
 		t.Errorf("FindSessions(mine) = %v, want mine, fresh and sub, not theirs", ids)
 	}
 }
+
+func TestProcessNames(t *testing.T) {
+	tests := []struct {
+		bin  string
+		want []string
+	}{
+		{"claude", []string{"claude", ".claude-wrapped"}},
+		{"codex", []string{"codex", ".codex-wrapped"}},
+		{".claude-wrapped", []string{".claude-wrapped"}},
+		{"", []string{""}},
+	}
+	for _, tt := range tests {
+		got := processNames(tt.bin)
+		if strings.Join(got, ",") != strings.Join(tt.want, ",") {
+			t.Errorf("processNames(%q) = %q, want %q", tt.bin, got, tt.want)
+		}
+	}
+}
