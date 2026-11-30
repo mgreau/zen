@@ -219,11 +219,11 @@ func TestResolveMatchesLegacyPathUnderDefaultConfig(t *testing.T) {
 	})
 }
 
-// The one default-config behaviour that does change, stated deliberately:
-// a worktree registered to this clone but living outside base_path used to
-// be invisible, so zen would try to create a duplicate and git would refuse
-// because the branch was already checked out. Resolve finds it instead.
-func TestResolveFindsWorktreeOutsideBasePath(t *testing.T) {
+// A worktree registered to this clone but outside both configured spellings
+// was not created by zen, even when its directory name matches. Resolve
+// must not hand it to cleanup or review; it returns the configured path, as
+// main did before Resolve existed.
+func TestResolveIgnoresWorktreeOutsideBasePath(t *testing.T) {
 	repoPath := testRepo(t)
 	base := filepath.Dir(repoPath)
 
@@ -234,11 +234,12 @@ func TestResolveFindsWorktreeOutsideBasePath(t *testing.T) {
 	strayPath := filepath.Join(elsewhere, "origin-pr-42")
 	gitIn(t, repoPath, "worktree", "add", "-b", "pr-42", strayPath)
 
-	cfg := &config.Config{Repos: map[string]config.RepoConfig{
-		"origin": {FullName: "acme/origin", BasePath: base},
-	}}
-	if got := Resolve(cfg, "origin", "origin-pr-42"); got != strayPath {
-		t.Errorf("Resolve() = %q, want the registered worktree %q", got, strayPath)
+	for _, layout := range []string{config.LayoutSibling, config.LayoutNested} {
+		cfg := layoutCfg(base, layout, "")
+		want := NewPath(cfg, "origin", "origin-pr-42")
+		if got := Resolve(cfg, "origin", "origin-pr-42"); got != want {
+			t.Errorf("%s: Resolve() = %q, want the configured path %q, not the stray %q", layout, got, want, strayPath)
+		}
 	}
 }
 

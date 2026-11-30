@@ -70,9 +70,10 @@ func configuredSpellings(cfg *config.Config, repo, name string) []string {
 
 // Resolve returns the on-disk path of the worktree named name in repo.
 //
-// A worktree git has already registered is located through git, wherever it
-// lives; the configured layout decides only where a *new* one goes. That
-// asymmetry is the point. Computing the path from the layout alone would
+// A worktree git has already registered at either configured spelling (see
+// configuredSpellings) is found under whichever layout it was created with;
+// the configured layout decides only where a *new* one goes. That asymmetry
+// is the point. Computing the path from the layout alone would
 // strand every worktree created under the previous setting, and it would do
 // so silently: cleanup's os.Stat would miss the old path and take its
 // "already removed" branch, reporting success without removing anything,
@@ -118,16 +119,18 @@ func samePath(a, b string) bool {
 }
 
 // registeredPath finds a worktree by directory name among those git has
-// registered for the clone at originPath, returning "" when there is none.
+// registered for the clone at originPath, and returns it only when it is the
+// same location as one of prefer, spelled as in prefer. It returns "" when
+// there is none. A same-named worktree elsewhere on disk was not created by
+// zen, and the callers (cleanup, review, setup) must not act on it.
 //
 // Prunable registrations -- git still lists the worktree but its directory
 // is gone -- are skipped, so a stale entry from the old layout cannot pin a
 // new worktree to it.
 //
-// When a registration is the same location as one of prefer, that entry is
-// returned rather than git's spelling of it. Callers use this path as a map
-// key for agent sessions (Claude encodes the worktree path into a directory
-// name), so handing back a different string for an unchanged worktree would
+// The prefer spelling is returned rather than git's. Callers use this path
+// as a map key for agent sessions (Claude encodes the worktree path into a
+// directory name), so handing back a different string for an unchanged worktree would
 // orphan its history. Resolve passes the configured spelling under both
 // layouts, so switching worktree_layout does not respell a worktree reached
 // through a symlinked base_path.
@@ -177,9 +180,6 @@ func registeredPath(originPath, name string, prefer ...string) string {
 				return p
 			}
 		}
-	}
-	if len(matches) > 0 {
-		return matches[0]
 	}
 	return ""
 }
