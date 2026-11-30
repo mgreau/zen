@@ -28,7 +28,7 @@ type Config struct {
 	Agent        string                `yaml:"agent"` // "claude" (default) or "codex"
 	ClaudeBin    string                `yaml:"claude_bin"`
 	CodexBin     string                `yaml:"codex_bin"`
-	Terminal     string                `yaml:"terminal"` // "iterm", "ghostty", "kitty", or "macos"
+	Terminal     string                `yaml:"terminal"` // "iterm", "ghostty", "kitty", "macos", or "agent-deck"
 	BranchPrefix string                `yaml:"branch_prefix"`
 	IgnoreDrafts bool                  `yaml:"ignore_drafts"`
 	// KeepSessionsOnDelete keeps agent session history when `zen work delete`
@@ -288,9 +288,9 @@ func finish(cfg *Config) (*Config, error) {
 		cfg.Terminal = defaultTerminal()
 	}
 	switch cfg.Terminal {
-	case "iterm", "ghostty", "kitty", "macos", "tmux":
+	case "iterm", "ghostty", "kitty", "macos", "tmux", "agent-deck":
 	default:
-		return nil, fmt.Errorf("invalid terminal type %q: must be \"iterm\", \"ghostty\", \"kitty\", \"macos\", or \"tmux\"", cfg.Terminal)
+		return nil, fmt.Errorf("invalid terminal type %q: must be \"iterm\", \"ghostty\", \"kitty\", \"macos\", \"tmux\", or \"agent-deck\"", cfg.Terminal)
 	}
 	if cfg.Repos == nil {
 		cfg.Repos = make(map[string]RepoConfig)
