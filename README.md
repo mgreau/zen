@@ -228,7 +228,7 @@ authors:
 
 `zen setup` walks you through this interactively, or writes it [unattended](docs/configuration.md#unattended-install) from flags or a file. The daemon hot-reloads config on every poll tick — no restart needed.
 
-To register a repo later, run `zen repo add` from inside its clone — the short name, base path, and GitHub full name are inferred from the clone and its remotes (preferring `upstream` over `origin`, so forks resolve to the repo the PRs live on). Running `zen work new` or `zen review` from inside an unregistered clone offers to register it on the spot. See [docs/configuration.md](docs/configuration.md#adding-a-repo-without-editing-yaml) for a `git clone` shell wrapper that registers at clone time.
+To register a repo later, run `zen repo add` from inside its clone — the short name, base path, and GitHub full name are inferred from the clone and its remotes (preferring `upstream` over `origin`, so forks resolve to the repo the PRs live on). Running `zen work new` for that repo, or `zen review` for one of its PRs, from inside an unregistered clone offers to register it on the spot. See [docs/configuration.md](docs/configuration.md#adding-a-repo-without-editing-yaml) for a `git clone` shell wrapper that registers at clone time.
 
 ### Claude or Codex
 

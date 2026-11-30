@@ -1,10 +1,13 @@
 package cmd
 
 import (
+	"context"
 	"io"
 	"os"
 	"testing"
 
+	"github.com/mgreau/zen/internal/config"
+	"github.com/mgreau/zen/internal/gitrepo"
 	"github.com/mgreau/zen/internal/review"
 )
 
@@ -75,5 +78,49 @@ func TestConfirmResetWorktree_bothResetKindsDecline(t *testing.T) {
 		if confirmResetWorktree(review.ResetRequest{PRNumber: 20, Kind: kind, UniqueCommits: 1}) {
 			t.Fatalf("piped stdin confirmed a %s reset", kind)
 		}
+	}
+}
+
+func TestShouldOfferRegistrationForPR(t *testing.T) {
+	oldCfg, oldInteractive, oldPRInRepo := cfg, promptInteractive, prInRepo
+	t.Cleanup(func() { cfg, promptInteractive, prInRepo = oldCfg, oldInteractive, oldPRInRepo })
+
+	cfg = &config.Config{Repos: map[string]config.RepoConfig{
+		"mono": {FullName: "example/mono", BasePath: "/src"},
+	}}
+	unregistered := gitrepo.Info{Short: "zen", FullName: "mgreau/zen", BasePath: "/src"}
+	registered := gitrepo.Info{Short: "mono", FullName: "example/mono", BasePath: "/src"}
+
+	tests := []struct {
+		name        string
+		info        gitrepo.Info
+		interactive bool
+		prExists    bool
+		want        bool
+		wantLookup  bool
+	}{
+		{"PR is in the clone's repo", unregistered, true, true, true, true},
+		{"PR is not in the clone's repo", unregistered, true, false, false, true},
+		{"clone already registered", registered, true, true, false, false},
+		{"not interactive", unregistered, false, true, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			promptInteractive = func() bool { return tt.interactive }
+			looked := false
+			prInRepo = func(_ context.Context, fullName string, n int) bool {
+				looked = true
+				if fullName != tt.info.FullName || n != 42 {
+					t.Errorf("looked up %s#%d, want %s#42", fullName, n, tt.info.FullName)
+				}
+				return tt.prExists
+			}
+			if got := shouldOfferRegistrationForPR(context.Background(), tt.info, 42); got != tt.want {
+				t.Errorf("shouldOfferRegistrationForPR = %v, want %v", got, tt.want)
+			}
+			if looked != tt.wantLookup {
+				t.Errorf("GitHub lookup made = %v, want %v", looked, tt.wantLookup)
+			}
+		})
 	}
 }

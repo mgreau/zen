@@ -119,9 +119,9 @@ git clone git@github.com:octo-sts/app.git && cd app
 zen repo add
 ```
 
-Everything is inferred: the short name is the clone's directory name, `base_path` is its parent directory, and `full_name` comes from the `upstream` remote when one exists (for forks, PRs live on the upstream repo), falling back to `origin`. Adding the same repo twice is a no-op, and the daemon picks up the new repo on its next poll. Comments and formatting in `config.yaml` are preserved.
+Everything is inferred: the short name is the clone's directory name, `base_path` is its parent directory, and `full_name` comes from the `upstream` remote when one exists (for forks, PRs live on the upstream repo), falling back to `origin`. Adding the same repo twice is a no-op, and the daemon picks up the new repo on its next poll. Comments in `config.yaml` are kept, but the file is rewritten: blank lines are dropped and indentation becomes two spaces. If `config.yaml` is a symlink (stow, chezmoi, home-manager), zen edits the file it points to; if that file is read-only, as in the Nix store, zen changes nothing and prints the entry to add to your dotfiles instead.
 
-You also don't have to remember the command: the first time you run `zen work new` or `zen review` from inside an unregistered clone, zen offers to register it.
+You also don't have to remember the command: the first time you run `zen work new <repo>` (with the clone's name) or `zen review <N>` (for a PR in that clone's repo) from inside an unregistered clone, zen offers to register it.
 
 To register at clone time, wrap `git clone` in your shell:
 
