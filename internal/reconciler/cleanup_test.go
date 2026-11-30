@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -223,6 +224,50 @@ func TestScanMergedPRs(t *testing.T) {
 		if pr == 3 {
 			t.Error("work stream mono-fix-pr-3 was looked up as a review of PR 3")
 		}
+	}
+}
+
+// The daemon's merged-review scan reads ListAll, so a nested review
+// worktree has to be listed to be cleaned at all. Checked under both
+// layouts: nested configured, and nested left behind after switching back.
+func TestScanMergedPRsFindsNestedWorktrees(t *testing.T) {
+	for _, layout := range []string{config.LayoutNested, config.LayoutSibling} {
+		t.Run(layout, func(t *testing.T) {
+			basePath, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			originPath := filepath.Join(basePath, "mono")
+			initCleanupRepo(t, basePath, originPath)
+			runCleanupGit(t, originPath, "worktree", "add", "-b", "pr-5", filepath.Join(originPath, wt.NestedDir, "mono-pr-5"))
+			runCleanupGit(t, originPath, "worktree", "add", "-b", "pr-6", filepath.Join(basePath, "mono-pr-6"))
+
+			now := time.Now()
+			lookup := func(_ context.Context, _ string, _ int) (*ghpkg.PRMergeInfo, error) {
+				return &ghpkg.PRMergeInfo{State: "MERGED", MergedAt: now.Add(-2 * time.Hour)}, nil
+			}
+			cfg := &config.Config{
+				WorktreeLayout: layout,
+				Repos: map[string]config.RepoConfig{
+					"mono": {FullName: "example/mono", BasePath: basePath},
+				},
+			}
+			queue := inmem.NewWorkQueue(10)
+			scanMergedPRs(context.Background(), cfg, queue, lookup, time.Hour, now)
+
+			_, queued, _, err := queue.Enumerate(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var keys []string
+			for _, k := range queued {
+				keys = append(keys, k.Name())
+			}
+			sort.Strings(keys)
+			if strings.Join(keys, ",") != "mono:5,mono:6" {
+				t.Errorf("queued %v, want [mono:5 mono:6]", keys)
+			}
+		})
 	}
 }
 

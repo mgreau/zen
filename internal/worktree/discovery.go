@@ -118,10 +118,11 @@ func ListForRepo(cfg *config.Config, repo string) ([]Worktree, error) {
 		}
 
 		// A repository can have linked worktrees anywhere on disk. Zen only
-		// owns worktrees created directly in the configured base path, so
-		// ignore the rest; otherwise they are listed, classified, and offered
-		// for cleanup and deletion as if Zen had made them.
-		if !directlyUnderBase(path, basePath) {
+		// owns the ones it creates, directly in base_path or in the clone's
+		// _worktrees directory, so ignore the rest; otherwise they are
+		// listed, classified, and offered for cleanup and deletion as if Zen
+		// had made them.
+		if !zenOwned(path, basePath, originPath) {
 			continue
 		}
 
@@ -152,6 +153,15 @@ func ListForRepo(cfg *config.Config, repo string) ([]Worktree, error) {
 	}
 
 	return worktrees, nil
+}
+
+// zenOwned reports whether path is in one of the two places zen creates
+// worktrees: directly in base_path (the sibling layout) or directly in the
+// clone's NestedDir (the nested layout). Both count whichever layout is
+// configured, so worktrees made under the previous setting are still listed
+// and cleaned up after worktree_layout changes, as Resolve still finds them.
+func zenOwned(path, basePath, originPath string) bool {
+	return directlyUnderBase(path, basePath) || directlyUnderBase(path, filepath.Join(originPath, NestedDir))
 }
 
 // directlyUnderBase reports whether path, with symlinks resolved, is a direct
