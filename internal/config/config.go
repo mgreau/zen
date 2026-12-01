@@ -38,7 +38,24 @@ type Config struct {
 	KeepSessionsOnDelete bool        `yaml:"keep_sessions_on_delete"`
 	Watch                WatchConfig `yaml:"watch"`
 	Slack                SlackConfig `yaml:"slack"`
+
+	// WorktreeLayout is where new worktrees are created: "sibling"
+	// (default) beside the clone, or "nested" inside it under _worktrees/.
+	// Per-repo overrides live on RepoConfig.
+	WorktreeLayout string `yaml:"worktree_layout"`
 }
+
+// Worktree layout values for worktree_layout.
+const (
+	// LayoutSibling places worktrees beside the clone, at
+	// <base_path>/<name>. The default, and the only layout before the key
+	// existed.
+	LayoutSibling = "sibling"
+	// LayoutNested places worktrees inside the clone, at
+	// <base_path>/<repo>/_worktrees/<name>, kept out of git status through
+	// the clone's info/exclude.
+	LayoutNested = "nested"
+)
 
 // SlackConfig holds configuration for the Slack task watcher: polling for the
 // user's own emoji reaction on a message, then spinning up a feature worktree
@@ -195,6 +212,12 @@ type RepoConfig struct {
 	BasePath    string `yaml:"base_path"`
 	Stack       string `yaml:"stack"`        // overrides the top-level stack for this repo
 	ReviewStack string `yaml:"review_stack"` // overrides stack for PR reviews in this repo
+	// WorktreeLayout overrides the global worktree_layout for this repo.
+	// Empty means inherit. Useful where nesting is wrong for reasons zen
+	// cannot see -- a Docker build context (which honours .dockerignore,
+	// not .gitignore, and would copy every worktree into the image), or a
+	// repo whose tooling walks the tree without consulting git.
+	WorktreeLayout string `yaml:"worktree_layout"`
 }
 
 // Dir is the zen config and state directory. ZEN_HOME overrides the default
@@ -299,6 +322,20 @@ func finish(cfg *Config) (*Config, error) {
 	if cfg.Repos == nil {
 		cfg.Repos = make(map[string]RepoConfig)
 	}
+	if cfg.WorktreeLayout == "" {
+		cfg.WorktreeLayout = LayoutSibling
+	}
+	if err := validLayout(cfg.WorktreeLayout); err != nil {
+		return nil, err
+	}
+	for name, repo := range cfg.Repos {
+		if repo.WorktreeLayout == "" {
+			continue
+		}
+		if err := validLayout(repo.WorktreeLayout); err != nil {
+			return nil, fmt.Errorf("repo %q: %w", name, err)
+		}
+	}
 
 	cfg.expandPaths()
 	return cfg, nil
@@ -319,6 +356,16 @@ func (c *Config) Equivalent(o *Config) bool {
 func (c *Config) effective() Config {
 	e := *c
 	e.PollInterval = normalizeDuration(e.PollInterval)
+	if e.WorktreeLayout == "" {
+		e.WorktreeLayout = LayoutSibling
+	}
+	if c.Repos != nil {
+		e.Repos = make(map[string]RepoConfig, len(c.Repos))
+		for name, r := range c.Repos {
+			r.WorktreeLayout = c.WorktreeLayoutFor(name)
+			e.Repos[name] = r
+		}
+	}
 	if len(e.WatchPaths) == 0 {
 		e.WatchPaths = nil
 	}
@@ -414,6 +461,29 @@ func (c *Config) sortedRepoNames() []string {
 	names := c.RepoNames()
 	sort.Strings(names)
 	return names
+}
+
+// validLayout rejects an unrecognised worktree_layout. Failing at load is
+// deliberate: a typo that silently fell back to the default would scatter
+// worktrees in the layout the user was trying to move away from.
+func validLayout(layout string) error {
+	switch layout {
+	case LayoutSibling, LayoutNested:
+		return nil
+	}
+	return fmt.Errorf("invalid worktree_layout %q: must be %q or %q", layout, LayoutSibling, LayoutNested)
+}
+
+// WorktreeLayoutFor returns the effective layout for a repo: its own
+// override when set, otherwise the global default, otherwise sibling.
+func (c *Config) WorktreeLayoutFor(short string) string {
+	if repo, ok := c.Repos[short]; ok && repo.WorktreeLayout != "" {
+		return repo.WorktreeLayout
+	}
+	if c.WorktreeLayout != "" {
+		return c.WorktreeLayout
+	}
+	return LayoutSibling
 }
 
 // GetTerminal returns the configured terminal type.
