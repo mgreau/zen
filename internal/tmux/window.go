@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -73,7 +74,7 @@ func open(workDir, command string, detached bool) (Outcome, error) {
 		return 0, err
 	}
 	if w, ok := findWindow(windows, workDir); ok {
-		if !w.idle() {
+		if !w.idleFor(ownWindow() == w.ID) {
 			if !detached {
 				if err := run("switch-client", "-t", w.ID); err != nil {
 					return 0, err
@@ -170,26 +171,39 @@ type window struct {
 // agent with "-c" and, not being interactive, does not give it a process
 // group of its own, so tmux reports the shell for as long as the agent runs.
 // Only once the agent exits does that shell exec an interactive one, whose
-// command line no longer carries "-c". An interactive shell running a job,
-// such as an editor, shows that job as the foreground command.
+// command line no longer carries "-c".
 //
-// The shell is the one in the pane's command line, not zen's own $SHELL: the
-// interactive shell comes from the pane's environment, which may name another.
-func (w window) idle() bool {
+// An interactive shell running a job, such as an editor, has that job as a
+// child process, so any child makes the window busy. That also covers a job
+// suspended with Ctrl-Z or left in the background, which the foreground
+// command does not show and respawn-window -k would kill. pane_current_command
+// is not consulted: it names the shell differently across platforms, such as
+// bash for /bin/sh on macOS.
+func (w window) idle() bool { return w.idleFor(false) }
+
+// idleFor is idle, for zen running in the window's own pane when self is
+// true. Then zen itself is a child of the shell, and does not count against
+// the window: the user ran zen at the prompt after the agent exited.
+// Respawning ends this zen process, which has nothing left to do by then.
+func (w window) idleFor(self bool) bool {
 	if w.Panes != "1" {
 		return false
+	}
+	children, err := childPIDs(w.PID)
+	if err != nil {
+		return false
+	}
+	for _, c := range children {
+		if !self || c != strconv.Itoa(os.Getpid()) {
+			return false
+		}
 	}
 	args, err := processArgs(w.PID)
 	if err != nil {
 		return false // cannot tell: treat as busy, the safe side
 	}
 	fields := strings.Fields(args)
-	if len(fields) == 0 || slices.Contains(fields, "-c") {
-		return false
-	}
-	// A login shell's name may start with "-".
-	shell := strings.TrimPrefix(filepath.Base(fields[0]), "-")
-	return strings.TrimPrefix(w.Command, "-") == shell
+	return len(fields) > 0 && !slices.Contains(fields, "-c")
 }
 
 // processArgs returns the command line of process pid. A variable so tests
@@ -197,6 +211,31 @@ func (w window) idle() bool {
 var processArgs = func(pid string) (string, error) {
 	out, err := exec.Command("ps", "-o", "args=", "-p", pid).Output()
 	return string(out), err
+}
+
+// childPIDs returns the PIDs of the child processes of pid. pgrep exits 1 when
+// there are none. A variable so tests can stub it.
+var childPIDs = func(pid string) ([]string, error) {
+	out, err := exec.Command("pgrep", "-P", pid).Output()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return nil, nil
+	}
+	return strings.Fields(string(out)), err
+}
+
+// ownWindow returns the ID of the window of the pane zen runs in, or "" if
+// that cannot be told.
+func ownWindow() string {
+	pane := os.Getenv("TMUX_PANE")
+	if pane == "" {
+		return ""
+	}
+	out, err := exec.Command("tmux", "display-message", "-p", "-t", pane, "#{window_id}").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // listFormat is the list-windows format parseWindows reads. Fields are tab

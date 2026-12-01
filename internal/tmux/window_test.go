@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -63,6 +65,14 @@ func TestParseAndFindWindow(t *testing.T) {
 	}
 	processArgs = func(pid string) (string, error) { return args[pid], nil }
 	t.Cleanup(func() { processArgs = defaultProcessArgs })
+	// vim, or a job suspended with Ctrl-Z, is a child of the shell.
+	childPIDs = func(pid string) ([]string, error) {
+		if pid == "40" {
+			return []string{"41"}, nil
+		}
+		return nil, nil
+	}
+	t.Cleanup(func() { childPIDs = defaultChildPIDs })
 
 	w, ok := findWindow(windows, "/w/b")
 	if !ok || w.ID != "@3" {
@@ -88,7 +98,35 @@ func TestParseAndFindWindow(t *testing.T) {
 	}
 }
 
-var defaultProcessArgs = processArgs
+var (
+	defaultProcessArgs = processArgs
+	defaultChildPIDs   = childPIDs
+)
+
+func TestIdleForOwnPane(t *testing.T) {
+	processArgs = func(string) (string, error) { return "/bin/sh", nil }
+	t.Cleanup(func() { processArgs = defaultProcessArgs })
+	self := strconv.Itoa(os.Getpid())
+	w := window{ID: "@1", PID: "10", Panes: "1"}
+
+	for _, c := range []struct {
+		name     string
+		children []string
+		self     bool
+		want     bool
+	}{
+		{"zen is the only child, run in the pane", []string{self}, true, true},
+		{"zen is the only child, run elsewhere", []string{self}, false, false},
+		{"suspended job beside zen", []string{"99", self}, true, false},
+		{"no children", nil, true, true},
+	} {
+		childPIDs = func(string) ([]string, error) { return c.children, nil }
+		if got := w.idleFor(c.self); got != c.want {
+			t.Errorf("%s: idleFor(%v) = %v, want %v", c.name, c.self, got, c.want)
+		}
+	}
+	t.Cleanup(func() { childPIDs = defaultChildPIDs })
+}
 
 func TestStatusUpdates(t *testing.T) {
 	processArgs = func(pid string) (string, error) {
@@ -98,6 +136,8 @@ func TestStatusUpdates(t *testing.T) {
 		return "/bin/sh", nil
 	}
 	t.Cleanup(func() { processArgs = defaultProcessArgs })
+	childPIDs = func(string) ([]string, error) { return nil, nil }
+	t.Cleanup(func() { childPIDs = defaultChildPIDs })
 
 	idle := func(w window) window { w.Command, w.PID, w.Panes = "sh", "idle", "1"; return w }
 	windows := []window{
@@ -395,4 +435,72 @@ func TestOpenWindowIdleWithOtherShell(t *testing.T) {
 		t.Errorf("open at a bash prompt with SHELL=/bin/sh = outcome %d, want Reused", got)
 	}
 	waitFor(t, "command", func() bool { return exists(filepath.Join(workDir, "ran")) })
+}
+
+// A job the user suspended or backgrounded at the window's prompt must survive
+// a reopen: respawn-window -k would kill it.
+func TestOpenWindowKeepsSuspendedJob(t *testing.T) {
+	startServer(t)
+	workDir := t.TempDir()
+	if _, err := OpenWindowDetached(workDir, "true"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "idle shell", func() bool { return zenWindow(t, workDir).idle() })
+	id := zenWindow(t, workDir).ID
+	tmuxCmd(t, "send-keys", "-t", id, "sleep 31 &", "Enter")
+	waitFor(t, "background job", func() bool { return exec.Command("pgrep", "-f", "^sleep 31$").Run() == nil })
+
+	got, err := OpenWindowDetached(workDir, "touch ran")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != AlreadyRunning {
+		t.Errorf("open with a background job = outcome %d, want AlreadyRunning", got)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if exec.Command("pgrep", "-f", "^sleep 31$").Run() != nil {
+		t.Error("the background job was killed")
+	}
+	if exists(filepath.Join(workDir, "ran")) {
+		t.Error("the command ran in a window with a background job")
+	}
+}
+
+// zen run at the prompt of the worktree's own window, after the agent exited,
+// respawns there instead of finding itself busy.
+func TestOpenWindowFromOwnPane(t *testing.T) {
+	startServer(t)
+	workDir := t.TempDir()
+	if _, err := OpenWindowDetached(workDir, "true"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "idle shell", func() bool { return zenWindow(t, workDir).idle() })
+	w := zenWindow(t, workDir)
+	pane := strings.TrimSpace(tmuxOutput(t, "display-message", "-p", "-t", w.ID, "#{pane_id}"))
+	t.Setenv("TMUX_PANE", pane)
+	if got := ownWindow(); got != w.ID {
+		t.Fatalf("ownWindow() = %q, want %q", got, w.ID)
+	}
+	// zen's own process stands in for the child the shell would have: it is
+	// not really a child here, so stub the children.
+	childPIDs = func(string) ([]string, error) { return []string{strconv.Itoa(os.Getpid())}, nil }
+	t.Cleanup(func() { childPIDs = defaultChildPIDs })
+
+	got, err := OpenWindowDetached(workDir, "touch ran")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != Reused {
+		t.Errorf("open from the window's own pane = outcome %d, want Reused", got)
+	}
+	waitFor(t, "command", func() bool { return exists(filepath.Join(workDir, "ran")) })
+}
+
+func tmuxOutput(t *testing.T, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("tmux", args...).Output()
+	if err != nil {
+		t.Fatalf("tmux %v: %v", args, err)
+	}
+	return string(out)
 }
