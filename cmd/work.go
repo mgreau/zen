@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/mgreau/zen/internal/agent"
+	"github.com/mgreau/zen/internal/config"
 	"github.com/mgreau/zen/internal/terminal"
 	"github.com/mgreau/zen/internal/ui"
 	wt "github.com/mgreau/zen/internal/worktree"
@@ -64,6 +65,7 @@ func init() {
 	workNewCmd.Flags().BoolVar(&workNewNoITerm, "no-terminal", false, "Create worktree only, don't open terminal tab")
 	workNewCmd.Flags().StringVarP(&workNewModel, "model", "m", "", "Model to use (agent-specific, e.g. opus or gpt-5-codex)")
 	addAgentFlag(workNewCmd)
+	addStackFlag(workNewCmd)
 	workDeleteCmd.Flags().BoolVarP(&workDeleteForce, "force", "f", false, "Skip confirmation")
 	workDeleteCmd.Flags().BoolVar(&workDeleteKeep, "keep-sessions", false, "Keep agent session files (overrides config when set)")
 	addResumeFlags(workResumeCmd)
@@ -192,6 +194,11 @@ func runWorkNew(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("worktree already exists: %s\n  Resume with: zen work resume %s", worktreePath, branch)
 	}
 
+	stack, err := resolveStack(config.WorkStack, repo)
+	if err != nil {
+		return err
+	}
+
 	ui.LogInfo(fmt.Sprintf("Fetching origin/main in %s...", repo))
 	ui.LogInfo(fmt.Sprintf("Creating worktree %s (branch %s)...", worktreeName, gitBranch))
 	if err := wt.CreateFromMain(originPath, worktreePath, worktreeName, gitBranch); err != nil {
@@ -209,7 +216,8 @@ func runWorkNew(cmd *cobra.Command, args []string) error {
 		fmt.Printf("  Model:  %s\n", ui.CyanText(workNewModel))
 	}
 
-	launchCmd := ag.StartCommand(context, workNewModel)
+	printStack(stack)
+	launchCmd := stack.Apply(ag, worktreePath).StartCommand(context, workNewModel)
 
 	if workNewNoITerm {
 		fmt.Println()
