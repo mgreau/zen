@@ -391,6 +391,9 @@ func (c *Config) effective() Config {
 	if len(e.Authors) == 0 {
 		e.Authors = nil
 	}
+	if len(e.Notify.Events) == 0 {
+		e.Notify.Events = nil
+	}
 
 	w := c.Watch
 	digest := ""
