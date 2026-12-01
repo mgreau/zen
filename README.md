@@ -111,7 +111,7 @@ zen work delete <name>                         # delete worktree (cleans agent s
 
 Feature branches are prefixed by `branch_prefix` from config — see [docs/configuration.md](docs/configuration.md).
 
-`--context-file` copies the file into the worktree as `.zen/INITIAL_PROMPT.md` (excluded from git), and the agent reads its first prompt from there. Use it for anything longer than a line or two: a prompt given as an argument goes on the command line that opens the terminal, and tmux refuses commands longer than about 16 KB.
+`--context-file` (up to 100 KiB) copies the file into the worktree as `.zen/INITIAL_PROMPT.md` (excluded from git), and the agent reads its first prompt from there. Use it for anything longer than a line or two: a prompt given as an argument goes on the command line that opens the terminal, and tmux refuses commands longer than about 16 KB.
 
 ### Split work out of a Claude session
 
@@ -125,7 +125,7 @@ When a long session turns up a piece of work that deserves its own branch, type 
 
 Claude writes a hand-off for just that sub-task to `~/.zen/handoffs/<repo>-<branch>.md`: the goal, what's confirmed and what's inferred, where things live, the remaining steps and the ground rules. It shows you the hand-off, and once you agree, runs `zen work new --context-file` so a new session starts from it in its own worktree, branch and terminal tab. The new session gets only the hand-off, not the conversation, and the original session carries on with everything else.
 
-zen installs `/zen-import` into `~/.claude/commands` when the daemon starts and on `zen work` and `zen work new`, and `zen setup` installs it when you set zen up for Claude. It is Claude-only. zen never overwrites a command that's already there, so to pick up a newer version, delete `~/.claude/commands/zen-import.md` and run `zen work`.
+`zen setup` installs `/zen-import` with the other Claude prompts if you say yes. If you already have zen's `/review-pr` there, zen also adds `/zen-import` (and only that) when the daemon starts and on `zen work` and `zen work new`. It is Claude-only. zen never overwrites a command that's already there, so to pick up a newer version, delete `~/.claude/commands/zen-import.md` and run `zen work`.
 
 Every delete and cleanup path retains worktrees with local changes or a running
 agent. The delete commands' `--force` flag skips confirmation; it does not

@@ -62,23 +62,34 @@ func TestEnsurePromptsSkipsClaudeOnlyForCodex(t *testing.T) {
 
 func TestEnsureImportPrompt(t *testing.T) {
 	home := usePromptTestConfig(t)
+	dir := filepath.Join(home, ".claude", "commands")
 
-	// Without ~/.claude, zen doesn't create it.
+	// No zen prompts installed (declined at setup, or Codex only): nothing is
+	// installed and ~/.claude isn't created.
 	if got := ensureImportPromptFrom(testPrompts); len(got) != 0 {
-		t.Errorf("installed %q without ~/.claude", got)
+		t.Errorf("installed %q without zen prompts", got)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".claude")); !os.IsNotExist(err) {
 		t.Errorf("~/.claude created: %v", err)
 	}
-
-	if err := os.Mkdir(filepath.Join(home, ".claude"), 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	got := ensureImportPromptFrom(testPrompts)
-	if !slices.Contains(got, "zen-import") {
-		t.Errorf("installed %q, want zen-import", got)
+	if got := ensureImportPromptFrom(testPrompts); len(got) != 0 {
+		t.Errorf("installed %q with an empty commands dir", got)
 	}
-	if _, err := os.Stat(filepath.Join(home, ".claude", "commands", "zen-import.md")); err != nil {
+
+	// With /review-pr installed, only /zen-import is added.
+	if err := os.WriteFile(filepath.Join(dir, "review-pr.md"), []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ensureImportPromptFrom(testPrompts); !slices.Equal(got, []string{"zen-import"}) {
+		t.Errorf("installed %q, want [zen-import]", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "zen-import.md")); err != nil {
 		t.Errorf("zen-import.md not installed: %v", err)
+	}
+	if got := ensureImportPromptFrom(testPrompts); len(got) != 0 {
+		t.Errorf("second run installed %q, want nothing", got)
 	}
 }

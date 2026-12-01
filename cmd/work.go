@@ -164,6 +164,27 @@ func validateWorkBranch(branch string) error {
 	return nil
 }
 
+// maxContextFileBytes caps a --context-file. The agent gets the file as one
+// argument ("$(cat file)"), and Linux refuses a single argument over 128 KiB
+// when the shell execs the agent ("Argument list too long"), after the
+// worktree already exists. 100 KiB leaves room for the rest of the command.
+const maxContextFileBytes = 100 << 10
+
+// readContextFile reads a --context-file, rejecting an empty or oversized one.
+func readContextFile(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading --context-file: %w", err)
+	}
+	if strings.TrimSpace(string(data)) == "" {
+		return nil, fmt.Errorf("--context-file %s is empty", path)
+	}
+	if len(data) > maxContextFileBytes {
+		return nil, fmt.Errorf("--context-file %s is %s, over the %s limit (the agent takes the prompt as one command-line argument); shorten it", path, humanSize(int64(len(data))), humanSize(maxContextFileBytes))
+	}
+	return data, nil
+}
+
 func runWorkNew(cmd *cobra.Command, args []string) error {
 	repo := args[0]
 	branch := args[1]
@@ -181,12 +202,9 @@ func runWorkNew(cmd *cobra.Command, args []string) error {
 		if context != "" {
 			return fmt.Errorf("give the initial prompt as the context argument or with --context-file, not both")
 		}
-		data, err := os.ReadFile(workNewContextFile)
+		data, err := readContextFile(workNewContextFile)
 		if err != nil {
-			return fmt.Errorf("reading --context-file: %w", err)
-		}
-		if strings.TrimSpace(string(data)) == "" {
-			return fmt.Errorf("--context-file %s is empty", workNewContextFile)
+			return err
 		}
 		contextFromFile = data
 	}

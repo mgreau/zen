@@ -126,22 +126,36 @@ func ensurePromptsFrom(fsys fs.FS, ag agent.Agent) []string {
 	return installed
 }
 
-// ensureImportPrompt installs Claude Code's missing zen prompts, /zen-import
-// among them, whatever the configured agent. /zen-import is typed in a
-// Claude session zen didn't start, so it can't be installed on first use
-// like /review-pr; zen installs it from commands you run anyway. It is
-// skipped when ~/.claude doesn't exist, so zen doesn't create Claude's
-// directory for someone who only uses Codex.
+// ensureImportPrompt installs /zen-import for Claude Code when it is
+// missing. /zen-import is typed in a Claude session zen didn't start, so it
+// can't be installed on first use like /review-pr; zen installs it from
+// commands you run anyway. It installs only that prompt, and only for someone
+// who already has zen's /review-pr in ~/.claude/commands (from zen setup or a
+// review), so a user who declined the prompts at setup, or who only uses
+// Codex, gets nothing.
 func ensureImportPrompt() {
 	ensureImportPromptFrom(EmbeddedCommands)
 }
 
 func ensureImportPromptFrom(fsys fs.FS) []string {
 	ag := cfg.NewAgent(string(agent.Claude))
-	if _, err := os.Stat(filepath.Dir(ag.PromptsDir())); err != nil {
+	if _, err := os.Stat(filepath.Join(ag.PromptsDir(), "review-pr.md")); err != nil {
 		return nil
 	}
-	return ensurePromptsFrom(fsys, ag)
+	data, err := fs.ReadFile(fsys, "commands/zen-import.md")
+	if err != nil {
+		return nil
+	}
+	wrote, err := ag.EnsurePrompt("zen-import", data)
+	if err != nil {
+		ui.LogInfo(fmt.Sprintf("Warning: could not install /zen-import prompt: %v", err))
+		return nil
+	}
+	if !wrote {
+		return nil
+	}
+	ui.LogInfo("Installed /zen-import prompt for claude")
+	return []string{"zen-import"}
 }
 
 // humanSize formats a byte count for display.
