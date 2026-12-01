@@ -113,6 +113,11 @@ func runReview(cmd *cobra.Command, args []string) error {
 			if rerr != nil {
 				ui.LogWarn(fmt.Sprintf("refresh before resume: %v", rerr))
 			}
+			if (jsonFlag || reviewNoITerm) && directions != "" {
+				// Neither mode opens the session, so nothing delivers the directions.
+				ui.LogWarn("Directions not sent: --json/--no-terminal don't resume the session. Paste this into it:")
+				fmt.Fprintln(os.Stderr, "  "+agent.DirectionsPrompt(directions))
+			}
 			if jsonFlag && result != nil {
 				printJSON(result)
 				return nil
