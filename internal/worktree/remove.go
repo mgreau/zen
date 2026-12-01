@@ -84,6 +84,22 @@ func RemoveKeepingCommits(originPath, worktreePath string) error {
 // check still blocks it. It holds the same locks as Remove, since git status
 // may take the index lock.
 func CheckRemovable(originPath, worktreePath string) error {
+	return checkRemovable(originPath, worktreePath, func() error {
+		return checkHeadReachable(worktreePath)
+	})
+}
+
+// CheckRemovableReview is CheckRemovable for a PR review worktree: instead of
+// accepting commits the review branch holds, it applies RemoveReview's check
+// that HEAD is within the PR head, since the next zen review force-fetches
+// over that branch.
+func CheckRemovableReview(ctx context.Context, originPath, worktreePath string, prNumber int, prHead string) error {
+	return checkRemovable(originPath, worktreePath, func() error {
+		return verifyReviewHEAD(ctx, originPath, worktreePath, prNumber, prHead)
+	})
+}
+
+func checkRemovable(originPath, worktreePath string, verify func() error) error {
 	repoLock, err := AcquireRepoLock(originPath)
 	if err != nil {
 		return err
@@ -109,7 +125,7 @@ func CheckRemovable(originPath, worktreePath string) error {
 	if dirty {
 		return ErrWorktreeDirty
 	}
-	return checkHeadReachable(worktreePath)
+	return verify()
 }
 
 // checkHeadReachable returns ErrWorktreeLocalCommits when HEAD has commits

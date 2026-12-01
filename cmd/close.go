@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/mgreau/zen/internal/agent"
 	"github.com/mgreau/zen/internal/config"
+	"github.com/mgreau/zen/internal/github"
 	"github.com/mgreau/zen/internal/tmux"
 	"github.com/mgreau/zen/internal/ui"
 	wt "github.com/mgreau/zen/internal/worktree"
@@ -73,6 +75,8 @@ var (
 	finishName          string
 	finishClient        string
 	finishCleanSessions bool
+	finishPR            int
+	finishPRHead        string
 )
 
 func init() {
@@ -86,6 +90,8 @@ func init() {
 	closeFinishCmd.Flags().StringVar(&finishName, "name", "", "worktree name")
 	closeFinishCmd.Flags().StringVar(&finishClient, "client", "", "tmux client to show the outcome on")
 	closeFinishCmd.Flags().BoolVar(&finishCleanSessions, "clean-sessions", false, "remove agent session files")
+	closeFinishCmd.Flags().IntVar(&finishPR, "pr", 0, "PR number, for a review worktree")
+	closeFinishCmd.Flags().StringVar(&finishPRHead, "pr-head", "", "PR head commit, for a review worktree")
 	rootCmd.AddCommand(closeFinishCmd)
 	rootCmd.AddCommand(closeLaunchCmd)
 }
@@ -136,11 +142,16 @@ type closePlan struct {
 	origin        string
 	cleanSessions bool
 	client        string // tmux client to show a background outcome on
+	// prNumber and prHead are set for a PR review worktree: its commits are
+	// safe only when HEAD is within the PR head, not merely held by the
+	// review branch, which the next zen review force-fetches over.
+	prNumber int
+	prHead   string
 }
 
 // closeOps is the outside world a close acts on, replaceable in tests.
 type closeOps struct {
-	checkRemovable func(origin, path string) error
+	checkRemovable func(plan closePlan) error
 	inTmux         func() bool
 	windowsFor     func(path string) ([]tmux.Window, error)
 	agentProcs     func() []agent.Proc
@@ -154,7 +165,7 @@ type closeOps struct {
 }
 
 var defaultCloseOps = closeOps{
-	checkRemovable: wt.CheckRemovable,
+	checkRemovable: checkRemovable,
 	inTmux:         tmux.Running,
 	windowsFor:     tmux.WindowsFor,
 	agentProcs:     agent.Procs,
@@ -188,6 +199,13 @@ func closeWorktree(match *wt.Worktree) error {
 		cleanSessions: match.Type == wt.TypeFeature,
 		client:        tmux.ClientName(),
 	}
+	if match.Type == wt.TypePRReview {
+		head, err := reviewPRHead(match)
+		if err != nil {
+			return fmt.Errorf("%s: %w; nothing was closed", match.Name, err)
+		}
+		plan.prNumber, plan.prHead = match.PRNumber, head
+	}
 	logPath, err := runClose(defaultCloseOps, plan)
 	if err != nil {
 		return err
@@ -198,6 +216,45 @@ func closeWorktree(match *wt.Worktree) error {
 	}
 	return nil
 }
+
+// reviewPRHead asks GitHub for the head commit of a review worktree's PR.
+func reviewPRHead(match *wt.Worktree) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client, err := github.NewClient(ctx)
+	if err != nil {
+		return "", fmt.Errorf("GitHub client: %w", err)
+	}
+	info, err := client.GetPRMergeInfo(ctx, cfg.RepoFullName(match.Repo), match.PRNumber)
+	if err != nil {
+		return "", err
+	}
+	return info.HeadSHA, nil
+}
+
+// checkRemovable reports whether plan's worktree can be removed without
+// losing work.
+func checkRemovable(plan closePlan) error {
+	if plan.prNumber > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), reviewGitTimeout)
+		defer cancel()
+		return wt.CheckRemovableReview(ctx, plan.origin, plan.path, plan.prNumber, plan.prHead)
+	}
+	return wt.CheckRemovable(plan.origin, plan.path)
+}
+
+// removeWorktree removes plan's worktree, refusing local work.
+func removeWorktree(plan closePlan) error {
+	if plan.prNumber > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), reviewGitTimeout)
+		defer cancel()
+		return wt.RemoveReview(ctx, plan.origin, plan.path, plan.prNumber, plan.prHead)
+	}
+	return wt.RemoveKeepingCommits(plan.origin, plan.path)
+}
+
+// reviewGitTimeout bounds the fetch a review check may make.
+const reviewGitTimeout = time.Minute
 
 // runClose checks that plan can go ahead, then finishes it here or, when this
 // process runs in a window it would close, in a background process. It
@@ -221,7 +278,7 @@ func checkClose(ops closeOps, plan closePlan) ([]tmux.Window, []int, error) {
 	if resolvedPath(plan.path) == resolvedPath(plan.origin) {
 		return nil, nil, fmt.Errorf("%s is the repository's main checkout, not a zen worktree", plan.path)
 	}
-	if err := ops.checkRemovable(plan.origin, plan.path); err != nil {
+	if err := ops.checkRemovable(plan); err != nil {
 		return nil, nil, fmt.Errorf("%s: %w; nothing was closed", plan.name, err)
 	}
 
@@ -329,6 +386,9 @@ func finishArgv(exe string, plan closePlan) []string {
 	if plan.client != "" {
 		argv = append(argv, "--client", plan.client)
 	}
+	if plan.prNumber > 0 {
+		argv = append(argv, "--pr", strconv.Itoa(plan.prNumber), "--pr-head", plan.prHead)
+	}
 	if debugFlag {
 		argv = append(argv, "--debug")
 	}
@@ -346,6 +406,31 @@ type closeJob struct {
 	Client string `json:"client,omitempty"`
 }
 
+// closeEnvAllowed names the variables a close job carries. The job sits in a
+// file until the launcher reads it, so it gets only what zen, git and tmux
+// need to run, never the caller's tokens.
+var closeEnvAllowed = map[string]bool{
+	"HOME": true, "PATH": true, "ZEN_HOME": true, "TMUX": true, "TMUX_TMPDIR": true,
+	"LANG": true, "CODEX_HOME": true, "CLAUDE_CONFIG_DIR": true, "SHELL": true,
+	"USER": true, "LOGNAME": true,
+}
+
+// closeJobEnv returns the entries of environ a close job may carry: the
+// allowlisted names, LC_* and XDG_*.
+func closeJobEnv(environ []string) []string {
+	var out []string
+	for _, kv := range environ {
+		name, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if closeEnvAllowed[name] || strings.HasPrefix(name, "LC_") || strings.HasPrefix(name, "XDG_") {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
 // spawnCloseFinish starts the finish so that it outlives the window it was
 // started from. The tmux server runs a launcher for it, which escapes any
 // sandbox around this process, such as an agent's. The launcher gets the job
@@ -359,7 +444,7 @@ func spawnCloseFinish(plan closePlan) (string, error) {
 	}
 	job := closeJob{
 		Args: finishArgv(exe, plan),
-		Env:  os.Environ(),
+		Env:  closeJobEnv(os.Environ()),
 		// Not the worktree: a process there would block its removal.
 		Dir:    plan.origin,
 		Log:    closeLogPath(),
@@ -389,29 +474,54 @@ func removeStaleJobs(dir string) {
 }
 
 func launchThroughTmux(exe string, job closeJob) error {
-	data, err := json.Marshal(job)
+	path, err := writeJobFile(filepath.Dir(job.Log), job)
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(job.Log), "close-job-*.json")
-	if err != nil {
-		return err
-	}
-	// CreateTemp makes the file 0600: it holds the caller's environment.
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		os.Remove(f.Name())
-		return err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(f.Name())
-		return err
-	}
-	if err := tmux.RunBackground([]string{exe, "__close-launch", f.Name()}, job.Log); err != nil {
-		os.Remove(f.Name())
+	if err := tmux.RunBackground([]string{exe, "__close-launch", path}, job.Log); err != nil {
+		os.Remove(path)
 		return err
 	}
 	return nil
+}
+
+// writeJobFile saves job in a new file in dir. CreateTemp makes it 0600.
+func writeJobFile(dir string, job closeJob) (string, error) {
+	data, err := json.Marshal(job)
+	if err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(dir, "close-job-*.json")
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// readJobFile loads the job in path and deletes the file.
+func readJobFile(path string) (closeJob, error) {
+	var job closeJob
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return job, err
+	}
+	os.Remove(path)
+	if err := json.Unmarshal(data, &job); err != nil {
+		return job, fmt.Errorf("reading close job: %w", err)
+	}
+	if len(job.Args) == 0 || job.Log == "" {
+		return job, errors.New("close job has no command or log")
+	}
+	return job, nil
 }
 
 // closeLaunchCmd starts the job in the file it is given, then deletes the
@@ -422,17 +532,9 @@ var closeLaunchCmd = &cobra.Command{
 	Hidden: true,
 	Args:   cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		data, err := os.ReadFile(args[0])
+		job, err := readJobFile(args[0])
 		if err != nil {
 			return err
-		}
-		os.Remove(args[0])
-		var job closeJob
-		if err := json.Unmarshal(data, &job); err != nil {
-			return fmt.Errorf("reading close job: %w", err)
-		}
-		if len(job.Args) == 0 || job.Log == "" {
-			return errors.New("close job has no command or log")
 		}
 		if err := startDetached(job); err != nil {
 			tmux.ShowMessage(job.Client, fmt.Sprintf("zen: could not start the close: %v", err))
@@ -479,6 +581,8 @@ func runCloseFinish(cmd *cobra.Command, args []string) error {
 		origin:        finishOrigin,
 		cleanSessions: finishCleanSessions,
 		client:        finishClient,
+		prNumber:      finishPR,
+		prHead:        finishPRHead,
 	}
 	err := finishClose(defaultCloseOps, plan)
 	if err != nil {
@@ -521,14 +625,14 @@ func finishClose(ops closeOps, plan closePlan) error {
 		return fmt.Errorf("%s: closed %d of %d tmux windows; the worktree was kept: %w",
 			plan.name, closed, len(windows), errors.Join(killErrs...))
 	}
-	if err := stopAgents(plan.path, stopping); err != nil {
+	if err := stopAgents(defaultStopOps, plan.path, stopping); err != nil {
 		return fmt.Errorf("%s: %w; the worktree was kept", plan.name, err)
 	}
 
 	// Resolve symlinks while the directory exists: the agent filed its
 	// sessions under the resolved path.
 	sessionPath := resolvedPath(plan.path)
-	if err := wt.RemoveKeepingCommits(plan.origin, plan.path); err != nil {
+	if err := removeWorktree(plan); err != nil {
 		return fmt.Errorf("%s: %w; the worktree was kept", plan.name, err)
 	}
 	ui.LogSuccess(fmt.Sprintf("Removed worktree %s", ui.ShortenHome(plan.path, homeDir())))
@@ -564,30 +668,48 @@ func cleanAllSessions(resolved, path string) {
 	}
 }
 
+// stopOps is what stopAgents observes and acts on, replaceable in tests.
+type stopOps struct {
+	// exited waits up to timeout for no agent to run in path.
+	exited      func(path string, timeout time.Duration) bool
+	procs       func() []agent.Proc
+	sessionPIDs func(path string) []int
+	terminate   func(pid int)
+}
+
+var defaultStopOps = stopOps{
+	exited: waitForAgentsToExit,
+	procs: func() []agent.Proc {
+		agent.ResetProcCache()
+		return agent.Procs()
+	},
+	sessionPIDs: agent.SessionPIDs,
+	terminate:   func(pid int) { _ = syscall.Kill(pid, syscall.SIGTERM) },
+}
+
 // stopAgents waits for the processes that ran in the closed windows to exit,
 // and sends SIGTERM to any that outlive the hangup, such as one started in
 // its own session. A pid is signalled only while it is still an agent in the
 // worktree or still uses one of its sessions, so a reused pid is left alone.
-func stopAgents(path string, pids []int) error {
-	if waitForAgentsToExit(path, agentHangupGrace) {
+func stopAgents(ops stopOps, path string, pids []int) error {
+	if ops.exited(path, agentHangupGrace) {
 		return nil
 	}
-	agent.ResetProcCache()
 	live := map[int]bool{}
-	for _, p := range agent.Procs() {
+	for _, p := range ops.procs() {
 		if agent.InWorktree(p.Cwd, path) {
 			live[p.PID] = true
 		}
 	}
-	for _, pid := range agent.SessionPIDs(path) {
+	for _, pid := range ops.sessionPIDs(path) {
 		live[pid] = true
 	}
 	for _, pid := range pids {
 		if live[pid] {
-			_ = syscall.Kill(pid, syscall.SIGTERM)
+			ops.terminate(pid)
 		}
 	}
-	if waitForAgentsToExit(path, agentTermGrace) {
+	if ops.exited(path, agentTermGrace) {
 		return nil
 	}
 	return fmt.Errorf("agent still running in %s after its window closed: %w", path, wt.ErrWorktreeActive)

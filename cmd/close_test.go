@@ -31,7 +31,7 @@ type fakeClose struct {
 
 func (f *fakeClose) ops() closeOps {
 	return closeOps{
-		checkRemovable: func(string, string) error { return f.dirty },
+		checkRemovable: func(closePlan) error { return f.dirty },
 		inTmux:         func() bool { return f.inTmux },
 		windowsFor:     func(string) ([]tmux.Window, error) { return f.windows, f.winErr },
 		agentProcs:     func() []agent.Proc { return f.procs },
@@ -207,13 +207,15 @@ func TestCheckCloseStopsSessionProcesses(t *testing.T) {
 func TestFinishArgv(t *testing.T) {
 	t.Cleanup(func() {
 		finishPath, finishOrigin, finishName, finishClient, finishCleanSessions = "", "", "", "", false
+		finishPR, finishPRHead = 0, ""
 	})
-	plan := closePlan{name: "repo-fix", path: "/w/repo-fix #H", origin: "/w/repo", cleanSessions: true, client: "/dev/pts/3"}
+	plan := closePlan{name: "repo-fix", path: "/w/repo-fix #H", origin: "/w/repo", cleanSessions: true, client: "/dev/pts/3",
+		prNumber: 7, prHead: "abc123"}
 	got := finishArgv("/bin/zen", plan)
 	want := []string{
 		"/bin/zen", "__close-finish",
 		"--path", "/w/repo-fix #H", "--origin", "/w/repo", "--name", "repo-fix",
-		"--clean-sessions", "--client", "/dev/pts/3",
+		"--clean-sessions", "--client", "/dev/pts/3", "--pr", "7", "--pr-head", "abc123",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("finishArgv() =\n  %q\nwant\n  %q", got, want)
@@ -221,8 +223,9 @@ func TestFinishArgv(t *testing.T) {
 	if err := closeFinishCmd.ParseFlags(got[2:]); err != nil {
 		t.Fatalf("__close-finish rejects its own argv: %v", err)
 	}
-	if finishPath != plan.path || finishClient != plan.client || !finishCleanSessions {
-		t.Errorf("parsed path=%q client=%q clean=%v", finishPath, finishClient, finishCleanSessions)
+	if finishPath != plan.path || finishClient != plan.client || !finishCleanSessions ||
+		finishPR != 7 || finishPRHead != "abc123" {
+		t.Errorf("parsed path=%q client=%q clean=%v pr=%d head=%q", finishPath, finishClient, finishCleanSessions, finishPR, finishPRHead)
 	}
 }
 

@@ -447,3 +447,25 @@ func TestCheckRemovable(t *testing.T) {
 		t.Errorf("CheckRemovable(missing) = %v, want nil", err)
 	}
 }
+
+func TestCheckRemovableReview(t *testing.T) {
+	_, origin, path, prHead := reviewFixture(t)
+	ctx := context.Background()
+	if err := CheckRemovableReview(ctx, origin, path, 123, prHead); err != nil {
+		t.Fatalf("at PR head: %v", err)
+	}
+
+	// The review branch holds this commit, so RemoveKeepingCommits' check
+	// passes, but the next zen review would force-fetch over it.
+	commitRemovalFile(t, path, "tracked", "reviewer fix")
+	if err := CheckRemovable(origin, path); err != nil {
+		t.Fatalf("CheckRemovable() = %v, want the branch to hold the commit", err)
+	}
+	err := CheckRemovableReview(ctx, origin, path, 123, prHead)
+	if !errors.Is(err, ErrWorktreeLocalCommits) {
+		t.Fatalf("CheckRemovableReview() = %v, want ErrWorktreeLocalCommits", err)
+	}
+	if _, statErr := os.Stat(path); statErr != nil {
+		t.Fatal("check removed the worktree")
+	}
+}
