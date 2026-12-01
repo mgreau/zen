@@ -622,7 +622,17 @@ func (c *Config) ConfiguredRepo(full string) (string, bool) {
 // The read-modify-write runs under a cross-process lock next to the target,
 // so concurrent `zen repo add` runs and first-use prompts cannot lose each
 // other's entries.
+//
+// short and rc.FullName are checked the way zen setup checks them, so an
+// entry AddRepo writes is never one setup's strict check rejects. zen repo
+// add takes short from the clone's directory name, which can hold a space.
 func AddRepo(short string, rc RepoConfig) (bool, error) {
+	if err := ValidateRepoShortName(short); err != nil {
+		return false, fmt.Errorf("%w; the short name comes from the clone's directory, so rename it", err)
+	}
+	if err := ValidateRepoFullName(rc.FullName); err != nil {
+		return false, err
+	}
 	yamlPath := Path()
 	target, err := filepath.EvalSymlinks(yamlPath)
 	if err != nil {

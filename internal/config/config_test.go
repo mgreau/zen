@@ -1110,3 +1110,28 @@ func TestAddRepo_honoursZenHome(t *testing.T) {
 		}
 	}
 }
+
+// AddRepo must not write an entry zen setup's strict check would reject:
+// zen repo add takes the short name from a directory name, which can hold a
+// space.
+func TestAddRepoRejectsInvalidNames(t *testing.T) {
+	const orig = "repos:\n  mono:\n    full_name: chainguard-dev/mono\n    base_path: ~/git/mono-base\n"
+	writeTestConfig(t, orig)
+	home := os.Getenv("HOME")
+	for _, tc := range []struct{ short, full string }{
+		{"my app", "mgreau/zen"},
+		{"-zen", "mgreau/zen"},
+		{"zen", "zen"},
+	} {
+		if _, err := AddRepo(tc.short, RepoConfig{FullName: tc.full, BasePath: filepath.Join(home, "src")}); err == nil {
+			t.Errorf("AddRepo(%q, %q) succeeded, want an error", tc.short, tc.full)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".zen", "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != orig {
+		t.Errorf("config changed after rejected AddRepo calls:\n%s", raw)
+	}
+}
