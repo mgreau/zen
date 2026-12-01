@@ -147,3 +147,29 @@ func TestEnsureCodexRemoteDaemonSerialisesLaunches(t *testing.T) {
 		}
 	}
 }
+
+// The daemon log is private to the user and bounded: an old 0644 log is
+// tightened to 0600, and one past the cap is truncated at launch.
+func TestRunCodexDaemonCmdLogIsPrivateAndCapped(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "codex")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho fresh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "daemon.log")
+	if err := os.WriteFile(logPath, []byte(strings.Repeat("x", int(codexLogMaxBytes)+1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCodexDaemonCmd(bin, []string{"app-server", "daemon", "start"}, logPath); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v, want 0600", fi.Mode().Perm())
+	}
+	if fi.Size() > 100 {
+		t.Errorf("size = %d, want the oversized log truncated", fi.Size())
+	}
+}

@@ -30,6 +30,11 @@ var codexDaemonCmds = [][]string{
 // exceed the longest that setup can hold the lock — every command running to
 // its timeout — or a launch would give up on a daemon that is coming up fine.
 // A variable so tests can shorten it.
+// codexLogMaxBytes caps codex-daemon.log. The daemon holds it open as its
+// stdout/stderr for as long as it runs, so zen truncates it at launch time
+// once it grows past this size.
+const codexLogMaxBytes = 1 << 20
+
 var codexLockTimeout = time.Duration(len(codexDaemonCmds))*(codexDaemonTimeout+codexWaitDelay) + 10*time.Second
 
 // NeedsLaunchPrep reports whether PrepareLaunch has work to do (and may take a
@@ -149,7 +154,7 @@ var ensureCodexRemoteDaemon = func(bin, logPath string) error {
 // descriptor, and a lock on that descriptor would be held for the daemon's
 // lifetime. Go opens files close-on-exec, so this one never leaks.
 func lockFile(path string) (unlock func(), err error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("opening %s: %w", path, err)
 	}
@@ -181,11 +186,21 @@ func runCodexDaemonCmd(bin string, args []string, logPath string) error {
 	if logPath == "" {
 		logPath = os.DevNull
 	}
-	out, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	out, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("opening %s: %w", logPath, err)
 	}
 	defer out.Close()
+	if logPath != os.DevNull {
+		// The log may predate the 0600 mode, and a running daemon keeps
+		// appending to it, so tighten and cap it on every launch.
+		_ = out.Chmod(0o600)
+		if fi, err := out.Stat(); err == nil && fi.Size() > codexLogMaxBytes {
+			// Truncate in place: the daemon's O_APPEND descriptor keeps
+			// working and its next write lands at the new end.
+			_ = out.Truncate(0)
+		}
+	}
 	offset, _ := out.Seek(0, io.SeekEnd)
 
 	ctx, cancel := context.WithTimeout(context.Background(), codexDaemonTimeout)
