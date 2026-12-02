@@ -174,9 +174,12 @@ type window struct {
 // command line no longer carries "-c".
 //
 // An interactive shell running a job, such as an editor, has that job as a
-// child process, so any child makes the window busy. That also covers a job
-// suspended with Ctrl-Z or left in the background, which the foreground
-// command does not show and respawn-window -k would kill. pane_current_command
+// child process, so any child on the pane's terminal makes the window busy.
+// That also covers a job suspended with Ctrl-Z or left in the background,
+// which the foreground command does not show and respawn-window -k would kill.
+// Children without the pane's terminal, such as the gitstatusd that
+// powerlevel10k leaves running, do not count: they are not in the pane's
+// session, so respawning leaves them alone. pane_current_command
 // is not consulted: it names the shell differently across platforms, such as
 // bash for /bin/sh on macOS.
 func (w window) idle() bool { return w.idleFor(false) }
@@ -193,8 +196,21 @@ func (w window) idleFor(self bool) bool {
 	if err != nil {
 		return false
 	}
+	var paneTTY string
 	for _, c := range children {
-		if !self || c != strconv.Itoa(os.Getpid()) {
+		if self && c == strconv.Itoa(os.Getpid()) {
+			continue
+		}
+		if paneTTY == "" {
+			if paneTTY, err = processTTY(w.PID); err != nil || !hasTTY(paneTTY) {
+				return false
+			}
+		}
+		// A child on another terminal, or none, is a helper the shell
+		// started, such as powerlevel10k's gitstatusd. Respawning ends the
+		// pane's session, which such a child is not in, so it is not
+		// ours to wait for.
+		if tty, err := processTTY(c); err != nil || tty == paneTTY {
 			return false
 		}
 	}
@@ -212,6 +228,17 @@ var processArgs = func(pid string) (string, error) {
 	out, err := exec.Command("ps", "-o", "args=", "-p", pid).Output()
 	return string(out), err
 }
+
+// processTTY returns the controlling terminal of process pid, as ps prints
+// it. A variable so tests can stub it.
+var processTTY = func(pid string) (string, error) {
+	out, err := exec.Command("ps", "-o", "tty=", "-p", pid).Output()
+	return strings.TrimSpace(string(out)), err
+}
+
+// hasTTY reports whether a tty name from ps names a terminal: ps prints "?"
+// on Linux and "??" on macOS for none.
+func hasTTY(tty string) bool { return strings.Trim(tty, "?") != "" }
 
 // childPIDs returns the PIDs of the child processes of pid. pgrep exits 1 when
 // there are none. A variable so tests can stub it.

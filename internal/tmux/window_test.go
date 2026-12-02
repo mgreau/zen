@@ -73,6 +73,7 @@ func TestParseAndFindWindow(t *testing.T) {
 		return nil, nil
 	}
 	t.Cleanup(func() { childPIDs = defaultChildPIDs })
+	stubTTY(t)
 
 	w, ok := findWindow(windows, "/w/b")
 	if !ok || w.ID != "@3" {
@@ -101,12 +102,26 @@ func TestParseAndFindWindow(t *testing.T) {
 var (
 	defaultProcessArgs = processArgs
 	defaultChildPIDs   = childPIDs
+	defaultProcessTTY  = processTTY
 )
+
+// stubTTY makes processes whose PID starts with "h" helpers without a
+// terminal; every other process is on the pane's terminal.
+func stubTTY(t *testing.T) {
+	processTTY = func(pid string) (string, error) {
+		if strings.HasPrefix(pid, "h") {
+			return "?", nil
+		}
+		return "pts/1", nil
+	}
+	t.Cleanup(func() { processTTY = defaultProcessTTY })
+}
 
 func TestIdleForOwnPane(t *testing.T) {
 	processArgs = func(string) (string, error) { return "/bin/sh", nil }
 	t.Cleanup(func() { processArgs = defaultProcessArgs })
 	self := strconv.Itoa(os.Getpid())
+	stubTTY(t)
 	w := window{ID: "@1", PID: "10", Panes: "1"}
 
 	for _, c := range []struct {
@@ -119,6 +134,8 @@ func TestIdleForOwnPane(t *testing.T) {
 		{"zen is the only child, run elsewhere", []string{self}, false, false},
 		{"suspended job beside zen", []string{"99", self}, true, false},
 		{"no children", nil, true, true},
+		{"a helper without a terminal", []string{"h1"}, false, true},
+		{"a helper and a suspended job", []string{"h1", "99"}, false, false},
 	} {
 		childPIDs = func(string) ([]string, error) { return c.children, nil }
 		if got := w.idleFor(c.self); got != c.want {
@@ -138,6 +155,7 @@ func TestStatusUpdates(t *testing.T) {
 	t.Cleanup(func() { processArgs = defaultProcessArgs })
 	childPIDs = func(string) ([]string, error) { return nil, nil }
 	t.Cleanup(func() { childPIDs = defaultChildPIDs })
+	stubTTY(t)
 
 	idle := func(w window) window { w.Command, w.PID, w.Panes = "sh", "idle", "1"; return w }
 	windows := []window{
@@ -503,4 +521,31 @@ func tmuxOutput(t *testing.T, args ...string) string {
 		t.Fatalf("tmux %v: %v", args, err)
 	}
 	return string(out)
+}
+
+// A helper the shell started and detached from the terminal, as powerlevel10k
+// does with gitstatusd, must not keep the window from being reused.
+func TestOpenWindowIgnoresDetachedHelper(t *testing.T) {
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid not installed")
+	}
+	startServer(t)
+	workDir := t.TempDir()
+	if _, err := OpenWindowDetached(workDir, "true"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "idle shell", func() bool { return zenWindow(t, workDir).idle() })
+	id := zenWindow(t, workDir).ID
+	tmuxCmd(t, "send-keys", "-t", id, "setsid sleep 32 &", "Enter")
+	waitFor(t, "helper", func() bool { return exec.Command("pgrep", "-f", "^sleep 32$").Run() == nil })
+
+	got, err := OpenWindowDetached(workDir, "touch ran")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != Reused {
+		t.Errorf("open with a detached helper = outcome %d, want Reused", got)
+	}
+	waitFor(t, "command", func() bool { return exists(filepath.Join(workDir, "ran")) })
+	exec.Command("pkill", "-f", "^sleep 32$").Run()
 }
