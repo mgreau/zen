@@ -1,6 +1,9 @@
 package cmd
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mgreau/zen/internal/config"
@@ -63,5 +66,45 @@ func TestWorktreeFor(t *testing.T) {
 	}
 	if got := worktreeLabel(nil, "/some/where/proj"); got != "proj" {
 		t.Errorf("worktreeLabel outside any worktree = %q, want proj", got)
+	}
+}
+
+func TestRunHookNotify(t *testing.T) {
+	zenHome := t.TempDir()
+	t.Setenv("ZEN_HOME", zenHome)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TMUX_TMPDIR", t.TempDir()) // no tmux server here
+	stop := `{"hook_event_name":"Stop","cwd":"/x/app","last_assistant_message":"done"}`
+	idle := `{"hook_event_name":"Notification","notification_type":"idle_prompt","message":"waiting","cwd":"/x/app"}`
+	writeConfig := func(yaml string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(zenHome, "config.yaml"), []byte(yaml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Setenv("TMUX_PANE", "")
+	if err := runHookNotify(strings.NewReader(stop)); err != nil {
+		t.Errorf("outside tmux = %v, want nil", err)
+	}
+
+	t.Setenv("TMUX_PANE", "%999")
+	if err := runHookNotify(strings.NewReader("{not json")); err == nil {
+		t.Error("invalid hook input = nil, want an error")
+	}
+	if err := runHookNotify(strings.NewReader(stop)); err != nil {
+		t.Errorf("notify.terminal off = %v, want nil: Claude's own notification stands", err)
+	}
+
+	writeConfig("notify:\n  terminal: true\n")
+	if err := runHookNotify(strings.NewReader(idle)); err != nil {
+		t.Errorf("an event left out of terminal_events = %v, want nil", err)
+	}
+	if err := runHookNotify(strings.NewReader(stop)); err == nil {
+		t.Error("no such tmux pane = nil, want tmux's error")
+	}
+
+	if got := worktreeLabel(nil, "/x/app"); got != "app" {
+		t.Errorf("worktreeLabel without a config = %q, want the directory name", got)
 	}
 }

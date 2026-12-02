@@ -1,6 +1,8 @@
 package tmux
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -67,5 +69,40 @@ func TestClients(t *testing.T) {
 	}
 	if !shouldSend(pane{Window: "@3"}, clients, true) {
 		t.Error("shouldSend for a window nobody is looking at = false")
+	}
+}
+
+func TestNotifyReachesTmux(t *testing.T) {
+	startServer(t)
+	paneID, err := tmuxOut(t, "display-message", "-p", "-t", "zen-test", "#{pane_id}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No terminal is attached to the test server, so there is nobody to
+	// notify: not an error.
+	if err := Notify(paneID, Notification{Title: "t", Body: "b"}, SequenceAuto); err != nil {
+		t.Errorf("Notify with no client = %v, want nil", err)
+	}
+	if err := Notify("%9999", Notification{Title: "t", Body: "b"}, SequenceAuto); err == nil {
+		t.Error("Notify for a pane that does not exist = nil, want an error")
+	}
+	if _, err := sessionClients("$9999"); err == nil {
+		t.Error("sessionClients for a session that does not exist = nil, want an error")
+	}
+}
+
+func TestWriteTTY(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tty")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTTY(path, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "hello" {
+		t.Errorf("wrote %q, want hello", got)
+	}
+	if err := writeTTY(filepath.Join(t.TempDir(), "missing"), "x"); err == nil {
+		t.Error("writeTTY to a missing path = nil, want an error")
 	}
 }

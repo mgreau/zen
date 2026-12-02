@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mgreau/zen/internal/tmux"
 )
 
 func TestRepoFullName(t *testing.T) {
@@ -855,5 +857,59 @@ func TestEnableTerminalNotify(t *testing.T) {
 	}
 	if changed, err := EnableTerminalNotify(filepath.Join(t.TempDir(), "missing.yaml")); changed || err != nil {
 		t.Errorf("missing file = %v, %v, want no change and no error", changed, err)
+	}
+}
+
+func TestEnableTerminalNotifyErrors(t *testing.T) {
+	write := func(content string) string {
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for name, path := range map[string]string{
+		"unreadable":       t.TempDir(), // a directory
+		"not yaml":         write("notify: [unclosed\n"),
+		"not a mapping":    write("- a\n- b\n"),
+		"notify not a map": write("notify: yes please\n"),
+	} {
+		if changed, err := EnableTerminalNotify(path); changed || err == nil {
+			t.Errorf("%s: = %v, %v, want an error and no change", name, changed, err)
+		}
+	}
+	// An empty notify: key is a null value, which is filled in.
+	p := write("notify:\n")
+	if changed, err := EnableTerminalNotify(p); !changed || err != nil {
+		t.Errorf("null notify = %v, %v, want a change", changed, err)
+	}
+	if got, _ := os.ReadFile(p); !strings.Contains(string(got), "terminal: true") {
+		t.Errorf("null notify not filled in:\n%s", got)
+	}
+	// An unwritable file is an error.
+	ro := write("repos: {}\n")
+	os.Chmod(ro, 0o400)
+	if os.Geteuid() != 0 {
+		if _, err := EnableTerminalNotify(ro); err == nil {
+			t.Error("read-only file: want a write error")
+		}
+	}
+}
+
+func TestLoadTerminalSequence(t *testing.T) {
+	for seq, wantErr := range map[string]bool{"osc9": false, "osc777": false, "auto": false, "osc99": true} {
+		dir := t.TempDir()
+		t.Setenv("ZEN_HOME", dir)
+		yml := "notify:\n  terminal_sequence: " + seq + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(yml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load()
+		if (err != nil) != wantErr {
+			t.Errorf("terminal_sequence %s: Load() = %v, wantErr %v", seq, err, wantErr)
+		}
+	}
+	if got := (NotifyConfig{}).GetTerminalSequence(); got != tmux.SequenceAuto {
+		t.Errorf("default sequence = %q, want auto", got)
 	}
 }

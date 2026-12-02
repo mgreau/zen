@@ -11,6 +11,7 @@ import (
 	"testing/fstest"
 
 	"github.com/mgreau/zen/internal/config"
+	"github.com/mgreau/zen/internal/tmux"
 	"gopkg.in/yaml.v3"
 )
 
@@ -489,5 +490,54 @@ func TestUnattendedSetupRootRefusesForeignSymlink(t *testing.T) {
 	}
 	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("symlink target was written as root")
+	}
+}
+
+func TestSetupTmux(t *testing.T) {
+	if !tmux.Installed() {
+		t.Skip("tmux not installed")
+	}
+	home := setupTestHome(t)
+	conf := tmux.ConfPath(home)
+	zenConfig := config.Path()
+	if err := os.MkdirAll(filepath.Dir(zenConfig), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(zenConfig, []byte("# mine\nrepos: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Declined at the prompt: nothing is written.
+	if err := setupTmux(bufio.NewScanner(strings.NewReader("n\n"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(conf); err == nil {
+		t.Error("declined, but the tmux config was written")
+	}
+	if err := setupTmux(bufio.NewScanner(strings.NewReader(""))); err == nil {
+		t.Error("end of input at the prompt = nil, want an error")
+	}
+
+	// Run directly: the settings go in and notify.terminal is turned on.
+	if err := setupTmux(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(conf); !strings.Contains(string(got), "bind W") {
+		t.Errorf("tmux config has no zen block:\n%s", got)
+	}
+	got, _ := os.ReadFile(zenConfig)
+	if !strings.Contains(string(got), "terminal: true") || !strings.Contains(string(got), "# mine") {
+		t.Errorf("config.yaml after setup:\n%s", got)
+	}
+
+	// Again: nothing to change, and an explicit false stays false.
+	if err := os.WriteFile(zenConfig, []byte("notify:\n  terminal: false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := setupTmux(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(zenConfig); !strings.Contains(string(got), "terminal: false") {
+		t.Errorf("an explicit notify.terminal: false was changed:\n%s", got)
 	}
 }
