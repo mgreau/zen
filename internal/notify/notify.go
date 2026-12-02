@@ -33,7 +33,8 @@ func Events() []string {
 
 // pushTimeout bounds a push command, so a hung network call cannot stall the
 // daemon loop that sent the notification, and pushWaitDelay bounds the wait
-// for the command's output after that. Variables so tests can shorten them.
+// for the command's output after that. Variables so tests can shorten them,
+// and guarded by pushMu because the push worker reads them in the background.
 var (
 	pushTimeout   = 30 * time.Second
 	pushWaitDelay = 5 * time.Second
@@ -120,16 +121,17 @@ func pushApplies(n note) bool {
 func push(n note) (bool, error) {
 	pushMu.Lock()
 	command, events := pushCommand, pushEvents
+	timeout, waitDelay := pushTimeout, pushWaitDelay
 	pushMu.Unlock()
 	if command == "" || (len(events) > 0 && !slices.Contains(events, n.event)) {
 		return false, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	// On timeout only the shell is killed; a child it started (a curl)
 	// could hold the output pipe open, and the wait with it, long after.
-	cmd.WaitDelay = pushWaitDelay
+	cmd.WaitDelay = waitDelay
 	cmd.Env = append(os.Environ(),
 		"ZEN_EVENT="+n.event,
 		"ZEN_TITLE="+n.title,

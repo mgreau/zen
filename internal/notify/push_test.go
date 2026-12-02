@@ -61,11 +61,25 @@ func TestPushDisabledAndFailing(t *testing.T) {
 	}
 }
 
+// setPushTimeouts sets the push bounds for the test under pushMu, which the
+// push worker also takes, so a worker still running after the test returns
+// does not race with the restore.
+func setPushTimeouts(t *testing.T, timeout, delay time.Duration) {
+	t.Helper()
+	pushMu.Lock()
+	oldTimeout, oldDelay := pushTimeout, pushWaitDelay
+	pushTimeout, pushWaitDelay = timeout, delay
+	pushMu.Unlock()
+	t.Cleanup(func() {
+		pushMu.Lock()
+		pushTimeout, pushWaitDelay = oldTimeout, oldDelay
+		pushMu.Unlock()
+	})
+}
+
 // A child that outlives the shell must not hold push past its timeout.
 func TestPushTimeoutWithChild(t *testing.T) {
-	oldTimeout, oldDelay := pushTimeout, pushWaitDelay
-	pushTimeout, pushWaitDelay = 200*time.Millisecond, 200*time.Millisecond
-	t.Cleanup(func() { pushTimeout, pushWaitDelay = oldTimeout, oldDelay })
+	setPushTimeouts(t, 200*time.Millisecond, 200*time.Millisecond)
 	Configure("sleep 2 & wait", nil) // short, since only the shell is killed
 	t.Cleanup(func() { Configure("", nil) })
 
@@ -114,14 +128,24 @@ func TestDeliverHeadless(t *testing.T) {
 	}
 }
 
+// fakeDesktop puts desktop notifiers that succeed at once first on PATH, so a
+// test does not wait for, or show, a real notification: notify-send on Linux,
+// osascript (slow to start) on macOS. sh and sleep stay reachable.
+func fakeDesktop(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	for _, name := range []string{"notify-send", "osascript"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+}
+
 // A hung push command must not hold up the caller: it is the daemon loop.
 func TestDeliverDoesNotWaitForPush(t *testing.T) {
-	bin := t.TempDir()
-	os.WriteFile(filepath.Join(bin, "notify-send"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
-	t.Setenv("PATH", bin+":/usr/bin:/bin")
-	oldTimeout := pushTimeout
-	pushTimeout = 3 * time.Second
-	t.Cleanup(func() { pushTimeout = oldTimeout })
+	fakeDesktop(t)
+	setPushTimeouts(t, 3*time.Second, 5*time.Second)
 	Configure("exec sleep 5", nil)
 	t.Cleanup(func() { Configure("", nil) })
 
