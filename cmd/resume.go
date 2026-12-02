@@ -27,6 +27,9 @@ var (
 	resumeNoITerm bool
 	resumeModel   string
 	resumeMigrate bool
+	// resumeDirections is reviewer guidance from `zen review <n> <directions>`.
+	// It is not a flag: zen review sets it before resuming a PR worktree.
+	resumeDirections string
 )
 
 // resumeWorktree handles the core resume logic for a matched worktree.
@@ -113,7 +116,9 @@ func resumeWorktree(wt worktree.Worktree, cmdName string, t terminal.Terminal) e
 	home := os.Getenv("HOME")
 	shortPath := ui.ShortenHome(wt.Path, home)
 
-	resumeCmd := func(a agent.Agent) string { return stack.Apply(a, wt.Path).ResumeCommand(s.ID, resumeModel) }
+	resumeCmd := func(a agent.Agent) string {
+		return stack.Apply(a, wt.Path).ResumeCommand(s.ID, resumeModel, agent.DirectionsPrompt(resumeDirections))
+	}
 
 	// No-iTerm mode
 	if resumeNoITerm {
@@ -138,6 +143,7 @@ func resumeWorktree(wt worktree.Worktree, cmdName string, t terminal.Terminal) e
 		fmt.Printf("  Model:    %s\n", ui.CyanText(resumeModel))
 	}
 	printStack(stack)
+	printDirections(resumeDirections)
 	fmt.Println()
 
 	return openTab(t, wt.Path, ag, resumeCmd)
@@ -211,7 +217,7 @@ func openNewSession(wt worktree.Worktree, t terminal.Terminal, ag agent.Agent, s
 	action := "Starting new session"
 	if wt.Type == worktree.TypePRReview {
 		ensureReviewPrompt(ag)
-		initialPrompt = ag.ReviewPrompt(wt.Path)
+		initialPrompt = ag.ReviewPrompt(wt.Path, resumeDirections)
 		action = "Starting PR review"
 	}
 

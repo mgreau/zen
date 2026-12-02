@@ -19,7 +19,7 @@ func TestWithTmuxStatus(t *testing.T) {
 	if got, want := ag.StartCommand("/review-pr", ""), "claude --settings "+quoted+" '/review-pr'"; got != want {
 		t.Errorf("StartCommand =\n  %s\nwant\n  %s", got, want)
 	}
-	if got, want := ag.ResumeCommand("abc", "opus"), "claude --settings "+quoted+" --model 'opus' --resume 'abc'"; got != want {
+	if got, want := ag.ResumeCommand("abc", "opus", ""), "claude --settings "+quoted+" --model 'opus' --resume 'abc'"; got != want {
 		t.Errorf("ResumeCommand =\n  %s\nwant\n  %s", got, want)
 	}
 
