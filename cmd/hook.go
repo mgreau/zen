@@ -48,9 +48,9 @@ var hookSessionCreatedCmd = &cobra.Command{
 	Use:   "session-created <session-id>",
 	Short: "tmux session-created hook: the first window's command and the Agents window",
 	Long: `Run by the session-created hook in zen's tmux settings (zen setup tmux) for
-each new session. As config.yaml's tmux section says, it types a command,
-"zen inbox" by default, into the session's first window, and opens an Agents
-window. It never fails: tmux discards its output, so problems are appended to
+each new session. As config.yaml's tmux section says, it types
+tmux.first_window_command into the session's first window when that is set
+(by default it types nothing), and opens an Agents window. It never fails: tmux discards its output, so problems are appended to
 ~/.zen/state/tmux-hook.log.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {

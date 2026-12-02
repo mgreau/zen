@@ -46,6 +46,19 @@ func TestSetUpSession(t *testing.T) {
 	if len(lines) != 2 || !strings.HasPrefix(lines[0], "0 1 ") || lines[1] != "1 0 "+AgentsWindowName {
 		t.Errorf("windows:\n%s\nwant the first window active and Agents second, in the background", out)
 	}
+	if got, _ := tmuxOut(t, "display-message", "-p", "-t", "fresh:"+AgentsWindowName, "#{pane_current_path}"); got != agentsDir {
+		t.Errorf("Agents window directory = %q, want %q", got, agentsDir)
+	}
+
+	// A missing directory falls back to the session's, instead of no window.
+	// Only the window names after the first are asserted: that one is tmux's.
+	tmuxCmd(t, "new-session", "-d", "-s", "nodir")
+	if err := setUp("nodir", "", "sleep 30", filepath.Join(dir, "missing")); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := tmuxOut(t, "list-windows", "-t", "nodir", "-F", "#{window_name}"); !strings.HasSuffix(out, "\n"+AgentsWindowName) || strings.Count(out, "\n") != 1 {
+		t.Errorf("windows with a missing Agents directory:\n%s\nwant the first window and Agents", out)
+	}
 
 	// A session made to run a program gets no keys typed into it.
 	other := filepath.Join(dir, "typed-into-program")
