@@ -407,3 +407,98 @@ func TestRemoveStacksDirNeverDeletesWholeStacksRoot(t *testing.T) {
 		t.Fatalf("degenerate worktree path wiped the stacks root: %v", err)
 	}
 }
+
+func TestCheckRemovable(t *testing.T) {
+	origin, path := removalFixture(t)
+	if err := CheckRemovable(origin, path); err != nil {
+		t.Fatalf("CheckRemovable(clean) = %v, want nil", err)
+	}
+	if _, err := agent.New(agent.Claude, "").InjectContext(path, "generated"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckRemovable(origin, path); err != nil {
+		t.Errorf("CheckRemovable(zen context only) = %v, want nil", err)
+	}
+	writeRemovalFile(t, path, "notes.txt", "keep me")
+	if err := CheckRemovable(origin, path); !errors.Is(err, ErrWorktreeDirty) {
+		t.Errorf("CheckRemovable(untracked file) = %v, want ErrWorktreeDirty", err)
+	}
+	if _, err := os.Stat(filepath.Join(path, "notes.txt")); err != nil {
+		t.Errorf("CheckRemovable changed the worktree: %v", err)
+	}
+	if err := os.Remove(filepath.Join(path, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	runRemovalGit(t, path, "checkout", "-q", "--detach")
+	writeRemovalFile(t, path, "fixup", "x")
+	runRemovalGit(t, path, "add", "fixup")
+	runRemovalGit(t, path, "commit", "-q", "-m", "fixup on a detached HEAD")
+	if err := CheckRemovable(origin, path); !errors.Is(err, ErrWorktreeLocalCommits) {
+		t.Errorf("CheckRemovable(detached commit) = %v, want ErrWorktreeLocalCommits", err)
+	}
+	if err := RemoveKeepingCommits(origin, path); !errors.Is(err, ErrWorktreeLocalCommits) {
+		t.Errorf("RemoveKeepingCommits(detached commit) = %v, want ErrWorktreeLocalCommits", err)
+	}
+	runRemovalGit(t, path, "branch", "keep")
+	if err := RemoveKeepingCommits(origin, path); err != nil {
+		t.Errorf("RemoveKeepingCommits(commit on a branch) = %v, want nil", err)
+	}
+	if err := CheckRemovable(origin, filepath.Join(t.TempDir(), "gone")); err != nil {
+		t.Errorf("CheckRemovable(missing) = %v, want nil", err)
+	}
+}
+
+func TestCheckRemovableReview(t *testing.T) {
+	_, origin, path, prHead := reviewFixture(t)
+	ctx := context.Background()
+	if err := CheckRemovableReview(ctx, origin, path, 123, prHead); err != nil {
+		t.Fatalf("at PR head: %v", err)
+	}
+
+	// The review branch holds this commit, so RemoveKeepingCommits' check
+	// passes, but the next zen review would force-fetch over it.
+	commitRemovalFile(t, path, "tracked", "reviewer fix")
+	if err := CheckRemovable(origin, path); err != nil {
+		t.Fatalf("CheckRemovable() = %v, want the branch to hold the commit", err)
+	}
+	err := CheckRemovableReview(ctx, origin, path, 123, prHead)
+	if !errors.Is(err, ErrWorktreeLocalCommits) {
+		t.Fatalf("CheckRemovableReview() = %v, want ErrWorktreeLocalCommits", err)
+	}
+	if !strings.Contains(err.Error(), "zen review 123") {
+		t.Errorf("CheckRemovableReview() = %v, want a hint to run zen review 123 after a force-push", err)
+	}
+	if _, statErr := os.Stat(path); statErr != nil {
+		t.Fatal("check removed the worktree")
+	}
+}
+
+func TestCheckRemovableCannotInspect(t *testing.T) {
+	origin, _ := removalFixture(t)
+
+	// A path below a regular file cannot be inspected, which is not the
+	// same as the worktree being gone.
+	file := filepath.Join(t.TempDir(), "file")
+	writeRemovalFile(t, filepath.Dir(file), "file", "x")
+	if err := CheckRemovable(origin, filepath.Join(file, "wt")); err == nil || !strings.Contains(err.Error(), "inspect worktree") {
+		t.Errorf("CheckRemovable(below a file) = %v, want an inspect error", err)
+	}
+
+	// A directory git does not know cannot be checked, so it must not pass.
+	plain := t.TempDir()
+	if err := CheckRemovable(origin, plain); err == nil {
+		t.Error("CheckRemovable(not a worktree) = nil, want an error")
+	}
+	if err := checkHeadReachable(plain); !errors.Is(err, ErrWorktreeLocalCommits) {
+		t.Errorf("checkHeadReachable(not a worktree) = %v, want ErrWorktreeLocalCommits", err)
+	}
+}
+
+func TestForcePushHint(t *testing.T) {
+	got := forcePushHint(58)
+	for _, want := range []string{"force-pushed", "zen review 58"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("forcePushHint(58) = %q, want it to mention %q", got, want)
+		}
+	}
+}

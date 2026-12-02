@@ -68,6 +68,85 @@ func removeReview(ctx context.Context, originPath, worktreePath string, prNumber
 	})
 }
 
+// RemoveKeepingCommits is Remove that also refuses a worktree whose HEAD has
+// commits no branch, tag or remote-tracking ref holds, such as commits made
+// on a detached HEAD, which git worktree remove would leave unreachable.
+func RemoveKeepingCommits(originPath, worktreePath string) error {
+	return remove(originPath, worktreePath, agent.RunningIn, func() error {
+		return checkHeadReachable(worktreePath)
+	})
+}
+
+// CheckRemovable reports, without changing anything, whether
+// RemoveKeepingCommits would refuse worktreePath for local changes or
+// unreachable commits. It does not check for a running agent: callers use it
+// before stopping one. Removal checks again, so a change made after this
+// check still blocks it. It holds the same locks as Remove, since git status
+// may take the index lock.
+func CheckRemovable(originPath, worktreePath string) error {
+	return checkRemovable(originPath, worktreePath, func() error {
+		return checkHeadReachable(worktreePath)
+	})
+}
+
+// CheckRemovableReview is CheckRemovable for a PR review worktree: instead of
+// accepting commits the review branch holds, it applies RemoveReview's check
+// that HEAD is within the PR head, since the next zen review force-fetches
+// over that branch.
+func CheckRemovableReview(ctx context.Context, originPath, worktreePath string, prNumber int, prHead string) error {
+	return checkRemovable(originPath, worktreePath, func() error {
+		return verifyReviewHEAD(ctx, originPath, worktreePath, prNumber, prHead)
+	})
+}
+
+func checkRemovable(originPath, worktreePath string, verify func() error) error {
+	repoLock, err := AcquireRepoLock(originPath)
+	if err != nil {
+		return err
+	}
+	defer repoLock.Release()
+	GitMu.Lock()
+	defer GitMu.Unlock()
+
+	if _, err := os.Stat(worktreePath); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("inspect worktree: %w", err)
+	}
+	owned := make(map[string]struct{})
+	for _, path := range agent.OwnedContextFiles(worktreePath) {
+		owned[filepath.ToSlash(path)] = struct{}{}
+	}
+	dirty, err := removalDirty(worktreePath, owned)
+	if err != nil {
+		return err
+	}
+	if dirty {
+		return ErrWorktreeDirty
+	}
+	return verify()
+}
+
+// checkHeadReachable returns ErrWorktreeLocalCommits when HEAD has commits
+// that no branch, tag or remote-tracking ref holds.
+func checkHeadReachable(worktreePath string) error {
+	cmd := exec.Command("git", "rev-list", "--count", "HEAD", "--not", "--branches", "--tags", "--remotes")
+	cmd.Dir = worktreePath
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("%w: count commits only HEAD holds: %v", ErrWorktreeLocalCommits, err)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return fmt.Errorf("%w: count commits only HEAD holds: %q", ErrWorktreeLocalCommits, out)
+	}
+	if n > 0 {
+		return fmt.Errorf("%w: HEAD has %d commit(s) no branch holds", ErrWorktreeLocalCommits, n)
+	}
+	return nil
+}
+
 // remove runs verify, when set, after the agent and local-change checks and
 // before anything is deleted, while RepoLock and GitMu are held.
 func remove(originPath, worktreePath string, runningIn func(string) bool, verify func() error) error {
@@ -282,9 +361,15 @@ func verifyReviewHEAD(ctx context.Context, originPath, worktreePath string, prNu
 		return nil
 	}
 	if n, err := countCommits(worktreePath, prHead+"..HEAD"); err == nil {
-		return fmt.Errorf("%w: HEAD has %d commit(s) not in PR head %s", ErrWorktreeLocalCommits, n, abbrev(prHead))
+		return fmt.Errorf("%w: HEAD has %d commit(s) not in PR head %s%s", ErrWorktreeLocalCommits, n, abbrev(prHead), forcePushHint(prNumber))
 	}
-	return fmt.Errorf("%w: HEAD is not in PR head %s", ErrWorktreeLocalCommits, abbrev(prHead))
+	return fmt.Errorf("%w: HEAD is not in PR head %s%s", ErrWorktreeLocalCommits, abbrev(prHead), forcePushHint(prNumber))
+}
+
+// forcePushHint explains the other way HEAD ends up outside the PR head: the
+// author force-pushed while the worktree's agent ran, so it was not reset.
+func forcePushHint(prNumber int) string {
+	return fmt.Sprintf(" (if the author force-pushed, run `zen review %d` to reset the worktree to the PR head; it asks first. Otherwise push or save your commits)", prNumber)
 }
 
 // checkedOutBranch returns the branch checked out in worktreePath, or
