@@ -605,6 +605,12 @@ func TestIdleForUnknownIsBusy(t *testing.T) {
 }
 
 func TestProcessHelpers(t *testing.T) {
+	// Some build sandboxes, such as nix's, have neither ps nor pgrep.
+	for _, tool := range []string{"ps", "pgrep", "sleep"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not installed", tool)
+		}
+	}
 	tty, state, err := processInfo(strconv.Itoa(os.Getpid()))
 	if err != nil || tty == "" || state == "" {
 		t.Errorf("processInfo(self) = %q, %q, %v; want a tty and a state", tty, state, err)
