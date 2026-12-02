@@ -38,3 +38,9 @@ func TestCheckSessionCache(t *testing.T) {
 		t.Errorf("running tool call: %+v", c)
 	}
 }
+
+func TestCheckSessionMissingFile(t *testing.T) {
+	if c := checkSession(filepath.Join(t.TempDir(), "gone.jsonl")); c != (sessionCheck{}) {
+		t.Errorf("checkSession(missing) = %+v, want zero", c)
+	}
+}

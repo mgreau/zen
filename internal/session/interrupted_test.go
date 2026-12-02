@@ -136,3 +136,12 @@ func TestTailEdgeCases(t *testing.T) {
 		t.Error("a prompt command after the interrupt still counted as interrupted")
 	}
 }
+
+func TestReadTailUnreadable(t *testing.T) {
+	if got := ReadTail(filepath.Join(t.TempDir(), "missing.jsonl")); got != (Tail{}) {
+		t.Errorf("ReadTail(missing) = %+v, want zero", got)
+	}
+	if got := ReadTail(t.TempDir()); got != (Tail{}) { // a directory cannot be read
+		t.Errorf("ReadTail(directory) = %+v, want zero", got)
+	}
+}

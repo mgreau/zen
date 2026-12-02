@@ -555,3 +555,112 @@ func TestOpenWindowIgnoresDetachedHelper(t *testing.T) {
 	waitFor(t, "command", func() bool { return exists(filepath.Join(workDir, "ran")) })
 	exec.Command("pkill", "-f", "^sleep 32$").Run()
 }
+
+func TestSetStatusesNoTmuxOrNoReports(t *testing.T) {
+	if err := SetStatuses(nil); err != nil {
+		t.Errorf("SetStatuses(nil) = %v, want nil", err)
+	}
+	t.Setenv("PATH", t.TempDir()) // no tmux binary
+	if err := SetStatuses(map[string]Report{"/w": {Status: "waiting"}}); err != nil {
+		t.Errorf("SetStatuses() without tmux = %v, want nil", err)
+	}
+}
+
+// idleFor treats whatever it cannot tell as busy.
+func TestIdleForUnknownIsBusy(t *testing.T) {
+	w := window{ID: "@1", PID: "10", Panes: "1"}
+	restore := func() {
+		childPIDs, processInfo, processArgs = defaultChildPIDs, defaultProcessInfo, defaultProcessArgs
+	}
+	t.Cleanup(restore)
+	none := func(string) ([]string, error) { return nil, nil }
+	info := func(string) (string, string, error) { return "pts/1", "S", nil }
+	args := func(string) (string, error) { return "/bin/sh", nil }
+
+	childPIDs, processInfo, processArgs = func(string) ([]string, error) { return nil, errors.New("no pgrep") }, info, args
+	if w.idleFor(false) {
+		t.Error("pgrep failed: idle, want busy")
+	}
+	childPIDs, processInfo, processArgs = func(string) ([]string, error) { return []string{"7"}, nil },
+		func(string) (string, string, error) { return "", "", errors.New("gone") }, args
+	if w.idleFor(false) {
+		t.Error("ps failed on the pane: idle, want busy")
+	}
+	processInfo = func(string) (string, string, error) { return "?", "Ss", nil }
+	if w.idleFor(false) {
+		t.Error("pane without a tty: idle, want busy")
+	}
+	childPIDs, processInfo, processArgs = none, info, func(string) (string, error) { return "", errors.New("gone") }
+	if w.idleFor(false) {
+		t.Error("ps args failed: idle, want busy")
+	}
+	processArgs = func(string) (string, error) { return "  ", nil }
+	if w.idleFor(false) {
+		t.Error("empty command line: idle, want busy")
+	}
+	processArgs = args
+	if !w.idleFor(false) {
+		t.Error("plain shell, no children: busy, want idle")
+	}
+}
+
+func TestProcessHelpers(t *testing.T) {
+	tty, state, err := processInfo(strconv.Itoa(os.Getpid()))
+	if err != nil || tty == "" || state == "" {
+		t.Errorf("processInfo(self) = %q, %q, %v; want a tty and a state", tty, state, err)
+	}
+	if _, _, err := processInfo("999999999"); err == nil {
+		t.Error("processInfo of a missing process: nil error")
+	}
+	if !hasTTY("pts/3") || hasTTY("?") || hasTTY("??") {
+		t.Error("hasTTY wrong")
+	}
+
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	got, err := childPIDs(strconv.Itoa(os.Getpid()))
+	if err != nil || !slices.Contains(got, strconv.Itoa(cmd.Process.Pid)) {
+		t.Errorf("childPIDs(self) = %v, %v; want the sleep", got, err)
+	}
+	if got, err := childPIDs(strconv.Itoa(cmd.Process.Pid)); err != nil || len(got) != 0 {
+		t.Errorf("childPIDs(sleep) = %v, %v; want none", got, err)
+	}
+}
+
+func TestOwnWindowUnknownPane(t *testing.T) {
+	startServer(t)
+	if got := ownWindow(); got != "" {
+		t.Errorf("ownWindow() without TMUX_PANE = %q, want empty", got)
+	}
+	t.Setenv("TMUX_PANE", "%999")
+	if got := ownWindow(); got != "" {
+		t.Errorf("ownWindow() for a missing pane = %q, want empty", got)
+	}
+	if err := run("no-such-command"); err == nil {
+		t.Error("run of a bad tmux command: nil error")
+	}
+}
+
+// Without an attached client, switch-client fails: OpenWindow reports it for a
+// busy window, and ignores it for a window it just respawned.
+func TestOpenWindowForeground(t *testing.T) {
+	startServer(t)
+	workDir := t.TempDir()
+	if o, err := OpenWindow(workDir, "sleep 34"); err != nil || o != NewWindow {
+		t.Fatalf("OpenWindow = %d, %v; want NewWindow", o, err)
+	}
+	t.Cleanup(func() { exec.Command("pkill", "-f", "^sleep 34$").Run() })
+	waitFor(t, "sleep", func() bool { return exec.Command("pgrep", "-f", "^sleep 34$").Run() == nil })
+	if o, err := OpenWindow(workDir, "touch ran"); err == nil {
+		t.Errorf("OpenWindow on a busy window with no client = %d, nil; want the switch-client error", o)
+	}
+
+	exec.Command("pkill", "-f", "^sleep 34$").Run()
+	waitFor(t, "idle shell", func() bool { return zenWindow(t, workDir).idle() })
+	if o, err := OpenWindow(workDir, "touch ran"); err != nil || o != Reused {
+		t.Errorf("OpenWindow on an idle window = %d, %v; want Reused", o, err)
+	}
+}
