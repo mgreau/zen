@@ -48,7 +48,7 @@ func (a *codexAgent) WithStack(st *Stack) Agent {
 }
 
 func (a *codexAgent) StartCommand(prompt, model string) string {
-	cmd := a.stack.launchPrefix(a.bin)
+	cmd := a.stack.launchPrefix(Codex, a.bin)
 	if model != "" {
 		cmd += " -m " + shellQuote(model)
 	}
@@ -61,7 +61,7 @@ func (a *codexAgent) StartCommand(prompt, model string) string {
 // ResumeCommand resumes a recorded session by UUID. Codex restores the model
 // from the session itself; an explicit --model override is forwarded via -m.
 func (a *codexAgent) ResumeCommand(sessionID, model string) string {
-	cmd := fmt.Sprintf("%s resume %s", a.stack.launchPrefix(a.bin), shellQuote(sessionID))
+	cmd := fmt.Sprintf("%s resume %s", a.stack.launchPrefix(Codex, a.bin), shellQuote(sessionID))
 	if model != "" {
 		cmd += " -m " + shellQuote(model)
 	}

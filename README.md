@@ -250,7 +250,7 @@ Both directions are lossy where the agents' formats don't overlap — treat the 
 
 ### Agent stacks
 
-To start each session through an agent stack (an executable launcher that brings its own harness and plugins), set `stack` / `review_stack` in config or pass `--stack` to `zen review` and `zen work`. They can differ per repo and between reviews and feature work. See [docs/configuration.md](docs/configuration.md#agent-stacks).
+To start each session through an agent stack (a launcher, either an executable or a command with arguments, that brings its own harness and plugins), set `stack` / `review_stack` in config or pass `--stack` to `zen review` and `zen work`. They can differ per repo and between reviews and feature work. See [docs/configuration.md](docs/configuration.md#agent-stacks).
 
 Full reference (poll intervals, terminal selection, branch prefix, multi-repo disambiguation, state file paths) in [docs/configuration.md](docs/configuration.md).
 
