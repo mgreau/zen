@@ -3,6 +3,7 @@ package notify
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +105,7 @@ func TestDeliverHeadless(t *testing.T) {
 	}
 	Configure("true", nil)
 	t.Cleanup(func() { Configure("", nil) })
+	flushPush(t)
 	if err := deliver(n); err != nil {
 		t.Errorf("deliver with a push command = %v, want nil", err)
 	}
@@ -128,6 +130,28 @@ func TestDeliverHeadless(t *testing.T) {
 	}
 }
 
+// flushPush waits until the push worker has run everything queued so far.
+// The queue and worker are shared by the package, so a note one test queued
+// would otherwise run through the next test's push command. Register it after
+// the test's own Configure cleanup, which then runs last.
+func flushPush(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		marker := filepath.Join(t.TempDir(), "flushed")
+		Configure(": > "+marker, nil) // a builtin: PATH may be empty
+		pushWorkerOnce.Do(func() { go pushWorker() })
+		pushQueue <- note{event: EventWaiting}
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(marker); err == nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Error("the push worker did not finish its queue")
+	})
+}
+
 // fakeDesktop puts desktop notifiers that succeed at once first on PATH, so a
 // test does not wait for, or show, a real notification: notify-send on Linux,
 // osascript (slow to start) on macOS. sh and sleep stay reachable.
@@ -145,9 +169,10 @@ func fakeDesktop(t *testing.T) {
 // A hung push command must not hold up the caller: it is the daemon loop.
 func TestDeliverDoesNotWaitForPush(t *testing.T) {
 	fakeDesktop(t)
-	setPushTimeouts(t, 3*time.Second, 5*time.Second)
+	setPushTimeouts(t, 500*time.Millisecond, 500*time.Millisecond)
 	Configure("exec sleep 5", nil)
 	t.Cleanup(func() { Configure("", nil) })
+	flushPush(t)
 
 	start := time.Now()
 	if err := deliver(note{event: EventWaiting, title: "t", message: "m"}); err != nil {
@@ -155,5 +180,66 @@ func TestDeliverDoesNotWaitForPush(t *testing.T) {
 	}
 	if d := time.Since(start); d > time.Second {
 		t.Errorf("deliver took %v with a hung push command, want it to return at once", d)
+	}
+}
+
+// Each notification helper reaches the push command with its own event and a
+// message naming what happened, whatever the desktop does with it.
+func TestHelpersPush(t *testing.T) {
+	fakeDesktop(t)
+	out := filepath.Join(t.TempDir(), "out")
+	Configure(`printf '%s|%s\n' "$ZEN_EVENT" "$ZEN_MESSAGE" >> `+out, nil)
+	t.Cleanup(func() { Configure("", nil) })
+	flushPush(t)
+
+	if err := Digest(0, 0, 0); err != nil {
+		t.Fatal(err) // nothing actionable: no notification at all
+	}
+	for name, err := range map[string]error{
+		"PRReview":       PRReview(7, "Title", "alice", "o/r"),
+		"PRUpdated":      PRUpdated(7, "Title", "o/r"),
+		"WorktreeReady":  WorktreeReady(7, "/w"),
+		"PRMerged":       PRMerged(7, "Title"),
+		"StaleWorktrees": StaleWorktrees(2),
+		"SessionWaiting": SessionWaiting("wt", "opus", "zen work resume wt"),
+		"Digest":         Digest(1, 2, 3),
+	} {
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// The push queue and its worker are shared by the whole package, so a
+	// note an earlier test queued can still arrive here, through this test's
+	// command: wait for every line this test expects rather than counting
+	// lines, and ignore the others.
+	want := map[string]string{
+		EventPRReview:      "PR #7: Title",
+		EventPRUpdated:     "Title",
+		EventWorktreeReady: "PR #7",
+		EventPRMerged:      "PR #7: Title",
+		EventStale:         "2 worktrees can be cleaned up",
+		EventWaiting:       "wt needs your input",
+		EventDigest:        "1 waiting • 2 PRs to review",
+	}
+	var missing []string
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		b, _ := os.ReadFile(out)
+		lines := strings.Split(string(b), "\n")
+		missing = missing[:0]
+		for event, msg := range want {
+			if !slices.Contains(lines, event+"|"+msg) {
+				missing = append(missing, event+"|"+msg)
+			}
+		}
+		if len(missing) == 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(missing) > 0 {
+		b, _ := os.ReadFile(out)
+		t.Errorf("never pushed %q; the command saw:\n%s", missing, b)
 	}
 }
