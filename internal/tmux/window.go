@@ -202,15 +202,17 @@ func (w window) idleFor(self bool) bool {
 			continue
 		}
 		if paneTTY == "" {
-			if paneTTY, err = processTTY(w.PID); err != nil || !hasTTY(paneTTY) {
+			if paneTTY, _, err = processInfo(w.PID); err != nil || !hasTTY(paneTTY) {
 				return false
 			}
 		}
 		// A child on another terminal, or none, is a helper the shell
 		// started, such as powerlevel10k's gitstatusd. Respawning ends the
 		// pane's session, which such a child is not in, so it is not
-		// ours to wait for.
-		if tty, err := processTTY(c); err != nil || tty == paneTTY {
+		// ours to wait for. Nor is a zombie, which holds nothing: dash and
+		// busybox ash leave the one setsid forks as a child until the next
+		// command.
+		if tty, state, err := processInfo(c); err != nil || (tty == paneTTY && !strings.HasPrefix(state, "Z")) {
 			return false
 		}
 	}
@@ -229,11 +231,18 @@ var processArgs = func(pid string) (string, error) {
 	return string(out), err
 }
 
-// processTTY returns the controlling terminal of process pid, as ps prints
-// it. A variable so tests can stub it.
-var processTTY = func(pid string) (string, error) {
-	out, err := exec.Command("ps", "-o", "tty=", "-p", pid).Output()
-	return strings.TrimSpace(string(out)), err
+// processInfo returns the controlling terminal and the state of process pid,
+// as ps prints them. A variable so tests can stub it.
+var processInfo = func(pid string) (tty, state string, err error) {
+	out, err := exec.Command("ps", "-o", "tty=,stat=", "-p", pid).Output()
+	f := strings.Fields(string(out))
+	if len(f) < 2 {
+		if err == nil {
+			err = fmt.Errorf("ps -p %s: unexpected output %q", pid, out)
+		}
+		return "", "", err
+	}
+	return f[0], f[1], err
 }
 
 // hasTTY reports whether a tty name from ps names a terminal: ps prints "?"

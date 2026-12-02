@@ -102,19 +102,23 @@ func TestParseAndFindWindow(t *testing.T) {
 var (
 	defaultProcessArgs = processArgs
 	defaultChildPIDs   = childPIDs
-	defaultProcessTTY  = processTTY
+	defaultProcessInfo = processInfo
 )
 
 // stubTTY makes processes whose PID starts with "h" helpers without a
-// terminal; every other process is on the pane's terminal.
+// terminal and those starting with "z" zombies; every other process is a live
+// one on the pane's terminal.
 func stubTTY(t *testing.T) {
-	processTTY = func(pid string) (string, error) {
-		if strings.HasPrefix(pid, "h") {
-			return "?", nil
+	processInfo = func(pid string) (string, string, error) {
+		switch {
+		case strings.HasPrefix(pid, "h"):
+			return "?", "Ss", nil
+		case strings.HasPrefix(pid, "z"):
+			return "pts/1", "Z", nil
 		}
-		return "pts/1", nil
+		return "pts/1", "S", nil
 	}
-	t.Cleanup(func() { processTTY = defaultProcessTTY })
+	t.Cleanup(func() { processInfo = defaultProcessInfo })
 }
 
 func TestIdleForOwnPane(t *testing.T) {
@@ -135,6 +139,8 @@ func TestIdleForOwnPane(t *testing.T) {
 		{"suspended job beside zen", []string{"99", self}, true, false},
 		{"no children", nil, true, true},
 		{"a helper without a terminal", []string{"h1"}, false, true},
+		{"a zombie", []string{"z1"}, false, true},
+		{"a zombie and a suspended job", []string{"z1", "99"}, false, false},
 		{"a helper and a suspended job", []string{"h1", "99"}, false, false},
 	} {
 		childPIDs = func(string) ([]string, error) { return c.children, nil }
