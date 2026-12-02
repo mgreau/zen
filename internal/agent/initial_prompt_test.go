@@ -75,3 +75,46 @@ func TestStageInitialPrompt(t *testing.T) {
 		t.Errorf("git status shows %q, want nothing", out)
 	}
 }
+
+func TestStageInitialPromptErrors(t *testing.T) {
+	// .zen can't be created because the worktree path is a file.
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StageInitialPrompt(file, []byte("x")); err == nil || !strings.Contains(err.Error(), "creating") {
+		t.Errorf("worktree path is a file: err = %v", err)
+	}
+
+	// The prompt can't be written because a directory sits at its path.
+	wt := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wt, initialPromptFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StageInitialPrompt(wt, []byte("x")); err == nil || !strings.Contains(err.Error(), "writing") {
+		t.Errorf("prompt path is a directory: err = %v", err)
+	}
+
+	// The sentinel can't be written for the same reason.
+	wt = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wt, initialPromptSentinel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StageInitialPrompt(wt, []byte("x")); err == nil || !strings.Contains(err.Error(), "marker") {
+		t.Errorf("sentinel path is a directory: err = %v", err)
+	}
+}
+
+func TestOwnedInitialPromptUnreadablePrompt(t *testing.T) {
+	wt := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wt, initialPromptFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, initialPromptSentinel), []byte("abc\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A prompt that can't be read is not one zen can vouch for.
+	if got := ownedInitialPrompt(wt); got != nil {
+		t.Errorf("ownedInitialPrompt = %q, want nothing", got)
+	}
+}

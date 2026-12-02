@@ -93,3 +93,64 @@ func TestEnsureImportPrompt(t *testing.T) {
 		t.Errorf("second run installed %q, want nothing", got)
 	}
 }
+
+func TestEnsurePromptsEdgeCases(t *testing.T) {
+	home := usePromptTestConfig(t)
+	ag := cfg.NewAgent(string(agent.Claude))
+
+	// No commands directory in the embedded FS.
+	if got := ensurePromptsFrom(fstest.MapFS{}, ag); len(got) != 0 {
+		t.Errorf("empty FS installed %q", got)
+	}
+
+	// A prompts directory that can't be written (a file is in its way) is a
+	// warning, not a crash, and installs nothing.
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude", "commands"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ensurePromptsFrom(testPrompts, ag); len(got) != 0 {
+		t.Errorf("unwritable prompts dir installed %q", got)
+	}
+}
+
+func TestEnsureImportPromptEdgeCases(t *testing.T) {
+	home := usePromptTestConfig(t)
+	dir := filepath.Join(home, ".claude", "commands")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "review-pr.md"), []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// The build has no zen-import prompt.
+	if got := ensureImportPromptFrom(fstest.MapFS{}); len(got) != 0 {
+		t.Errorf("installed %q without an embedded zen-import", got)
+	}
+
+	// A directory sits where zen-import.md would go: warn, install nothing.
+	if err := os.Mkdir(filepath.Join(dir, "zen-import.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := ensureImportPromptFrom(testPrompts); len(got) != 0 {
+		t.Errorf("installed %q over a directory", got)
+	}
+}
+
+func TestEmbeddedPromptNamesSkipsClaudeOnlyForCodex(t *testing.T) {
+	usePromptTestConfig(t)
+	old := EmbeddedCommands
+	EmbeddedCommands = testPrompts
+	t.Cleanup(func() { EmbeddedCommands = old })
+	claude := embeddedPromptNames(cfg.NewAgent(string(agent.Claude)))
+	codex := embeddedPromptNames(cfg.NewAgent(string(agent.Codex)))
+	if !slices.Contains(claude, "zen-import") {
+		t.Errorf("Claude prompts %q lack zen-import", claude)
+	}
+	if slices.Contains(codex, "zen-import") {
+		t.Errorf("Codex prompts %q include Claude-only zen-import", codex)
+	}
+}

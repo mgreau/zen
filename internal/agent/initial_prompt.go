@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/mgreau/zen/internal/gitignore"
 )
 
 const (
@@ -35,7 +37,7 @@ func StageInitialPrompt(worktreePath string, prompt []byte) (string, error) {
 	if err := os.WriteFile(sentinel, []byte(sha256Hex(prompt)+"\n"), 0o644); err != nil {
 		return "", fmt.Errorf("writing initial prompt marker: %w", err)
 	}
-	addToGitExclude(worktreePath, ".zen/")
+	gitignore.EnsureExcluded(worktreePath, ".zen/")
 	return path, nil
 }
 
