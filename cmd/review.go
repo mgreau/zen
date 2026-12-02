@@ -11,6 +11,7 @@ import (
 	"github.com/mgreau/zen/internal/agent"
 	"github.com/mgreau/zen/internal/config"
 	"github.com/mgreau/zen/internal/github"
+	"github.com/mgreau/zen/internal/gitrepo"
 	"github.com/mgreau/zen/internal/review"
 	"github.com/mgreau/zen/internal/terminal"
 	"github.com/mgreau/zen/internal/ui"
@@ -76,8 +77,13 @@ func runReview(cmd *cobra.Command, args []string) error {
 
 	ctx := context.Background()
 
-	// Auto-detect repo if not specified
+	// Auto-detect repo if not specified. First use from inside an
+	// unregistered clone: offer to register it so detection can find it,
+	// but only when PR N is that clone's PR.
 	if reviewRepo == "" {
+		if info, derr := gitrepo.Detect("."); derr == nil && shouldOfferRegistrationForPR(ctx, info, prNumber) {
+			offerRegisterRepo(info)
+		}
 		detected, err := detectRepoForPR(ctx, prNumber)
 		if err != nil {
 			return err
@@ -323,4 +329,33 @@ func detectRepoForPR(ctx context.Context, prNumber int) (string, error) {
 		}
 		return matches[idx-1].repo, nil
 	}
+}
+
+// Seams for shouldOfferRegistrationForPR's tests.
+var (
+	promptInteractive = ui.Interactive
+	prInRepo          = func(ctx context.Context, fullName string, prNumber int) bool {
+		client, err := github.NewClient(ctx)
+		if err != nil {
+			return false
+		}
+		_, err = client.GetPRDetails(ctx, fullName, prNumber)
+		return err == nil
+	}
+)
+
+// shouldOfferRegistrationForPR reports whether `zen review N`, run inside
+// the unregistered clone info, should offer to register it. Registering
+// makes the watch daemon create review worktrees for the repo, so the offer
+// is made only when PR N exists in that repo: a clone that merely happens
+// to be the working directory is not registered. The GitHub lookup runs
+// last, so a registered clone or a non-interactive run costs no API call.
+func shouldOfferRegistrationForPR(ctx context.Context, info gitrepo.Info, prNumber int) bool {
+	if !promptInteractive() {
+		return false
+	}
+	if _, ok := cfg.ConfiguredRepo(info.FullName); ok {
+		return false
+	}
+	return prInRepo(ctx, info.FullName, prNumber)
 }

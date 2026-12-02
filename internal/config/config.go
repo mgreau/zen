@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mgreau/zen/internal/agent"
+	"github.com/mgreau/zen/internal/filelock"
 	"gopkg.in/yaml.v3"
 )
 
@@ -230,10 +231,6 @@ func Dir() string {
 	return filepath.Join(os.Getenv("HOME"), ".zen")
 }
 
-func zenHome() string {
-	return Dir()
-}
-
 // Load reads the YAML config from ~/.zen/config.yaml.
 // Returns an error if the config file does not exist or is invalid.
 func Load() (*Config, error) {
@@ -252,7 +249,7 @@ func Load() (*Config, error) {
 
 // Path is the config file zen reads: config.yaml under Dir.
 func Path() string {
-	return filepath.Join(zenHome(), "config.yaml")
+	return filepath.Join(Dir(), "config.yaml")
 }
 
 // Parse decodes config YAML, applies defaults for optional fields, validates
@@ -610,6 +607,187 @@ func (c *Config) ConfiguredRepo(full string) (string, bool) {
 	return "", false
 }
 
+// AddRepo registers short → rc in ~/.zen/config.yaml. It edits the parsed
+// YAML document, so comments survive, but the file is re-serialised: blank
+// lines are dropped and indentation is normalised to two spaces.
+// It reports whether the file was modified: false means an identical entry
+// already exists. A short name or full name that is already configured with
+// different values is an error rather than a silent overwrite.
+//
+// A symlinked config (stow, chezmoi, home-manager) is followed and the
+// target edited, so the link and the dotfiles copy stay in step. A read-only
+// target, such as a file in the Nix store, is refused with the entry to add
+// at its source, rather than replaced by a local copy.
+//
+// The read-modify-write runs under a cross-process lock next to the target,
+// so concurrent `zen repo add` runs and first-use prompts cannot lose each
+// other's entries.
+//
+// short and rc.FullName are checked the way zen setup checks them, so an
+// entry AddRepo writes is never one setup's strict check rejects. zen repo
+// add takes short from the clone's directory name, which can hold a space.
+func AddRepo(short string, rc RepoConfig) (bool, error) {
+	if err := ValidateRepoShortName(short); err != nil {
+		return false, fmt.Errorf("%w; the short name comes from the clone's directory, so rename it", err)
+	}
+	if err := ValidateRepoFullName(rc.FullName); err != nil {
+		return false, err
+	}
+	yamlPath := Path()
+	target, err := filepath.EvalSymlinks(yamlPath)
+	if err != nil {
+		return false, fmt.Errorf("config file not found: %s\nRun 'zen setup' to create it", yamlPath)
+	}
+	fi, err := os.Stat(target)
+	if err != nil {
+		return false, fmt.Errorf("stat %s: %w", target, err)
+	}
+	rc.BasePath = collapseHome(rc.BasePath)
+	if fi.Mode().Perm()&0o200 == 0 {
+		return false, readOnlyConfigError(yamlPath, target, short, rc)
+	}
+
+	lock, err := filelock.Acquire(filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".zen.lock"))
+	if err != nil {
+		return false, err
+	}
+	defer lock.Release()
+
+	data, err := os.ReadFile(target)
+	if err != nil {
+		return false, fmt.Errorf("reading %s: %w", target, err)
+	}
+
+	existing := &Config{}
+	if err := yaml.Unmarshal(data, existing); err != nil {
+		return false, fmt.Errorf("parsing %s: %w", yamlPath, err)
+	}
+
+	if prev, ok := existing.Repos[short]; ok {
+		if prev.FullName == rc.FullName && expandHome(prev.BasePath) == expandHome(rc.BasePath) {
+			return false, nil
+		}
+		return false, fmt.Errorf("repo %q is already configured (full_name: %s, base_path: %s) — edit %s to change it",
+			short, prev.FullName, prev.BasePath, yamlPath)
+	}
+	for name, prev := range existing.Repos {
+		if prev.FullName == rc.FullName {
+			return false, fmt.Errorf("%s is already configured as %q (base_path: %s) — a repo can only be registered once",
+				rc.FullName, name, prev.BasePath)
+		}
+	}
+
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return false, fmt.Errorf("parsing %s: %w", yamlPath, err)
+	}
+	if len(doc.Content) == 0 {
+		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode}}}
+	}
+	repos := findOrCreateMapping(doc.Content[0], "repos")
+	repos.Content = append(repos.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Value: short},
+		&yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
+			{Kind: yaml.ScalarNode, Value: "full_name"},
+			{Kind: yaml.ScalarNode, Value: rc.FullName},
+			{Kind: yaml.ScalarNode, Value: "base_path"},
+			{Kind: yaml.ScalarNode, Value: rc.BasePath},
+		}},
+	)
+
+	var buf strings.Builder
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return false, fmt.Errorf("marshalling config: %w", err)
+	}
+	if err := enc.Close(); err != nil {
+		return false, fmt.Errorf("marshalling config: %w", err)
+	}
+
+	if err := writeFileAtomic(target, []byte(buf.String()), fi.Mode().Perm()); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// readOnlyConfigError explains why a read-only config was not edited and
+// gives the entry to add where the file is generated from.
+func readOnlyConfigError(yamlPath, target, short string, rc RepoConfig) error {
+	where := yamlPath + " is read-only"
+	if target != yamlPath {
+		where = fmt.Sprintf("%s is a symlink to %s, which is read-only", yamlPath, target)
+	}
+	return fmt.Errorf("%s; zen will not replace it with a copy. Add this under repos: in the file it is generated from:\n\n  %s:\n    full_name: %s\n    base_path: %s",
+		where, short, rc.FullName, rc.BasePath)
+}
+
+// writeFileAtomic replaces path with data via a uniquely named temp file in
+// the same directory and a rename, so a crash never leaves a truncated file
+// and two writers never share a temp file.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("writing next to %s: %w", path, err)
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return fmt.Errorf("writing %s: %w", tmpPath, err)
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return fmt.Errorf("chmod %s: %w", tmpPath, err)
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("writing %s: %w", tmpPath, err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("replacing %s: %w", path, err)
+	}
+	return nil
+}
+
+// findOrCreateMapping returns the value node for key in the mapping root,
+// creating an empty mapping (or converting a null `key:` entry) as needed.
+func findOrCreateMapping(root *yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value == key {
+			val := root.Content[i+1]
+			if val.Kind != yaml.MappingNode {
+				*val = yaml.Node{Kind: yaml.MappingNode}
+			}
+			return val
+		}
+	}
+	val := &yaml.Node{Kind: yaml.MappingNode}
+	root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: key}, val)
+	return val
+}
+
+// collapseHome rewrites an absolute path under $HOME to the ~/ form, which
+// is how base paths are conventionally written in the config file.
+func collapseHome(p string) string {
+	home := os.Getenv("HOME")
+	if home != "" && strings.HasPrefix(p, home+"/") {
+		return "~" + strings.TrimPrefix(p, home)
+	}
+	return p
+}
+
+// expandHome is the inverse of collapseHome, for comparing paths that may
+// be written in either form.
+func expandHome(p string) string {
+	if strings.HasPrefix(p, "~/") {
+		return filepath.Join(os.Getenv("HOME"), p[2:])
+	}
+	return p
+}
+
 // RepoBasePath returns the local base path for a repo (the parent dir
 // that contains the main clone directory).
 func (c *Config) RepoBasePath(short string) string {
@@ -640,7 +818,7 @@ func (c *Config) IsAuthor(login string) bool {
 
 // StateDir returns the path to the zen state directory.
 func StateDir() string {
-	return filepath.Join(zenHome(), "state")
+	return filepath.Join(Dir(), "state")
 }
 
 // EnsureDirs creates required zen directories.

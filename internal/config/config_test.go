@@ -1,8 +1,11 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -753,5 +756,382 @@ func TestWorktreeLayoutForFallsBackToSibling(t *testing.T) {
 		if got := cfg.WorktreeLayoutFor(repo); got != LayoutSibling {
 			t.Errorf("WorktreeLayoutFor(%q) = %q, want %q", repo, got, LayoutSibling)
 		}
+	}
+}
+
+// writeTestConfig sets HOME to a temp dir and writes the given config.yaml.
+// It returns the path to the written file.
+func writeTestConfig(t *testing.T, content string) string {
+	t.Helper()
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+	// Dir() prefers ZEN_HOME; clear it so an ambient value in the developer's
+	// shell cannot point these tests at a real config.
+	t.Setenv("ZEN_HOME", "")
+	zenDir := filepath.Join(tmpDir, ".zen")
+	if err := os.MkdirAll(zenDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(zenDir, "config.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestAddRepo(t *testing.T) {
+	writeTestConfig(t, `# my zen config
+repos:
+  mono:
+    full_name: chainguard-dev/mono
+    base_path: ~/git/mono-base
+authors:
+  - testuser
+agent: claude
+`)
+
+	home := os.Getenv("HOME")
+	added, err := AddRepo("zen", RepoConfig{FullName: "mgreau/zen", BasePath: filepath.Join(home, "src")})
+	if err != nil {
+		t.Fatalf("AddRepo: %v", err)
+	}
+	if !added {
+		t.Fatal("AddRepo should report the entry as added")
+	}
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load after AddRepo: %v", err)
+	}
+	if got := cfg.RepoFullName("zen"); got != "mgreau/zen" {
+		t.Errorf("RepoFullName(zen) = %q, want mgreau/zen", got)
+	}
+	if got := cfg.RepoBasePath("zen"); got != filepath.Join(home, "src") {
+		t.Errorf("RepoBasePath(zen) = %q, want %q", got, filepath.Join(home, "src"))
+	}
+	if got := cfg.RepoFullName("mono"); got != "chainguard-dev/mono" {
+		t.Errorf("existing repo lost: RepoFullName(mono) = %q", got)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(home, ".zen", "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "# my zen config") {
+		t.Error("AddRepo should preserve comments in config.yaml")
+	}
+	if !strings.Contains(string(raw), "base_path: ~/src") {
+		t.Errorf("AddRepo should write base_path in ~/ form, got:\n%s", raw)
+	}
+}
+
+func TestAddRepoIdempotent(t *testing.T) {
+	writeTestConfig(t, `repos:
+  zen:
+    full_name: mgreau/zen
+    base_path: ~/src
+`)
+
+	// Same repo again, with the base path in absolute form.
+	added, err := AddRepo("zen", RepoConfig{FullName: "mgreau/zen", BasePath: filepath.Join(os.Getenv("HOME"), "src")})
+	if err != nil {
+		t.Fatalf("AddRepo: %v", err)
+	}
+	if added {
+		t.Error("re-adding an identical repo should be a no-op")
+	}
+}
+
+func TestAddRepoConflicts(t *testing.T) {
+	content := `repos:
+  zen:
+    full_name: mgreau/zen
+    base_path: ~/src
+`
+
+	t.Run("same short name, different repo", func(t *testing.T) {
+		writeTestConfig(t, content)
+		if _, err := AddRepo("zen", RepoConfig{FullName: "other/zen", BasePath: "~/git"}); err == nil {
+			t.Error("conflicting short name should be an error")
+		}
+	})
+
+	t.Run("same full name, different short name", func(t *testing.T) {
+		writeTestConfig(t, content)
+		if _, err := AddRepo("zen2", RepoConfig{FullName: "mgreau/zen", BasePath: "~/git"}); err == nil {
+			t.Error("duplicate full name should be an error")
+		}
+	})
+
+	t.Run("missing config file", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		if _, err := AddRepo("zen", RepoConfig{FullName: "mgreau/zen", BasePath: "~/src"}); err == nil {
+			t.Error("AddRepo without a config file should fail")
+		}
+	})
+}
+
+func TestAddRepoNoReposSection(t *testing.T) {
+	writeTestConfig(t, `authors:
+  - testuser
+`)
+
+	added, err := AddRepo("zen", RepoConfig{FullName: "mgreau/zen", BasePath: "~/src"})
+	if err != nil {
+		t.Fatalf("AddRepo: %v", err)
+	}
+	if !added {
+		t.Fatal("AddRepo should add to a config with no repos section")
+	}
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.RepoFullName("zen"); got != "mgreau/zen" {
+		t.Errorf("RepoFullName(zen) = %q, want mgreau/zen", got)
+	}
+	if len(cfg.Authors) != 1 || cfg.Authors[0] != "testuser" {
+		t.Errorf("authors should survive the edit, got %v", cfg.Authors)
+	}
+}
+
+func TestAddRepoNullReposSection(t *testing.T) {
+	writeTestConfig(t, `# top comment
+repos:
+authors:
+  - testuser
+`)
+
+	added, err := AddRepo("zen", RepoConfig{FullName: "mgreau/zen", BasePath: "~/src"})
+	if err != nil {
+		t.Fatalf("AddRepo: %v", err)
+	}
+	if !added {
+		t.Fatal("AddRepo should add to a config with an empty repos: key")
+	}
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.RepoFullName("zen"); got != "mgreau/zen" {
+		t.Errorf("RepoFullName(zen) = %q, want mgreau/zen", got)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".zen", "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "# top comment") {
+		t.Error("comment should survive the edit")
+	}
+}
+
+func TestAddRepoPreservesFileMode(t *testing.T) {
+	path := writeTestConfig(t, "repos:\n")
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := AddRepo("zen", RepoConfig{FullName: "mgreau/zen", BasePath: "~/src"}); err != nil {
+		t.Fatalf("AddRepo: %v", err)
+	}
+
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("config mode = %o, want 600 preserved", fi.Mode().Perm())
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".config.yaml.tmp-*")); len(left) != 0 {
+		t.Errorf("temp files left behind: %v", left)
+	}
+}
+
+// symlinkedConfig points ~/.zen/config.yaml at a file in a separate
+// dotfiles directory, as stow, chezmoi and home-manager do, and returns the
+// link and its target.
+func symlinkedConfig(t *testing.T, content string, mode os.FileMode) (link, target string) {
+	t.Helper()
+	link = writeTestConfig(t, "")
+	dotfiles := t.TempDir()
+	target = filepath.Join(dotfiles, "zen-config.yaml")
+	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, mode); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(target, 0o644) })
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	return link, target
+}
+
+func TestAddRepoFollowsSymlinkedConfig(t *testing.T) {
+	link, target := symlinkedConfig(t, "# dotfiles\nrepos: {}\n", 0o640)
+
+	if _, err := AddRepo("zen", RepoConfig{FullName: "mgreau/zen", BasePath: "~/src"}); err != nil {
+		t.Fatalf("AddRepo: %v", err)
+	}
+
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("config.yaml is no longer a symlink (err %v)", err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "mgreau/zen") || !strings.Contains(string(data), "# dotfiles") {
+		t.Errorf("target not edited in place, got:\n%s", data)
+	}
+	if fi, _ := os.Stat(target); fi.Mode().Perm() != 0o640 {
+		t.Errorf("target mode = %o, want 640 preserved", fi.Mode().Perm())
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(link), "*.tmp-*")); len(left) != 0 {
+		t.Errorf("temp files left next to the link: %v", left)
+	}
+}
+
+func TestAddRepoRefusesReadOnlySymlinkTarget(t *testing.T) {
+	const content = "repos: {}\n"
+	link, target := symlinkedConfig(t, content, 0o444)
+
+	_, err := AddRepo("zen", RepoConfig{FullName: "mgreau/zen", BasePath: "~/src"})
+	if err == nil {
+		t.Fatal("AddRepo should refuse a read-only symlink target")
+	}
+	for _, want := range []string{target, "read-only", "full_name: mgreau/zen", "base_path: ~/src"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q should mention %q", err, want)
+		}
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Error("the symlink must be left in place")
+	}
+	if data, _ := os.ReadFile(target); string(data) != content {
+		t.Errorf("target changed to:\n%s", data)
+	}
+}
+
+func TestAddRepoRefusesReadOnlyFile(t *testing.T) {
+	path := writeTestConfig(t, "repos: {}\n")
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(path, 0o644) })
+
+	_, err := AddRepo("zen", RepoConfig{FullName: "mgreau/zen", BasePath: "~/src"})
+	if err == nil || !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("AddRepo error = %v, want a read-only refusal", err)
+	}
+}
+
+// TestAddRepoConcurrent checks that concurrent registrations do not lose
+// each other's entries. Each AddRepo opens its own lock file descriptor, so
+// the flock excludes goroutines the same way it excludes processes.
+func TestAddRepoConcurrent(t *testing.T) {
+	writeTestConfig(t, "repos: {}\n")
+
+	const n = 8
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			name := fmt.Sprintf("repo%d", i)
+			if _, err := AddRepo(name, RepoConfig{FullName: "owner/" + name, BasePath: "~/src"}); err != nil {
+				t.Errorf("AddRepo(%s): %v", name, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Repos) != n {
+		t.Errorf("got %d repos after %d concurrent AddRepo calls, want %d: %v", len(cfg.Repos), n, n, cfg.RepoNames())
+	}
+}
+
+func TestAddRepoIdempotentAbsolutePath(t *testing.T) {
+	writeTestConfig(t, `repos:
+  zen:
+    full_name: mgreau/zen
+    base_path: /opt/src
+`)
+
+	added, err := AddRepo("zen", RepoConfig{FullName: "mgreau/zen", BasePath: "/opt/src"})
+	if err != nil {
+		t.Fatalf("AddRepo: %v", err)
+	}
+	if added {
+		t.Error("re-adding an identical repo with absolute paths should be a no-op")
+	}
+}
+
+func TestAddRepo_honoursZenHome(t *testing.T) {
+	// AddRepo must write through Dir(), not a hardcoded ~/.zen, so a
+	// ZEN_HOME-isolated install (or test harness) is not bypassed.
+	writeTestConfig(t, "repos: {}\n")
+
+	zenHome := t.TempDir()
+	t.Setenv("ZEN_HOME", zenHome)
+	target := filepath.Join(zenHome, "config.yaml")
+	if err := os.WriteFile(target, []byte("repos: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := AddRepo("zen", RepoConfig{FullName: "mgreau/zen", BasePath: "/src"}); err != nil {
+		t.Fatalf("AddRepo: %v", err)
+	}
+
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("reading ZEN_HOME config: %v", err)
+	}
+	if !strings.Contains(string(data), "mgreau/zen") {
+		t.Fatalf("repo not written to ZEN_HOME config, got:\n%s", data)
+	}
+	if home := os.Getenv("HOME"); home != "" {
+		if _, err := os.Stat(filepath.Join(home, ".zen", "config.yaml")); err == nil {
+			d, _ := os.ReadFile(filepath.Join(home, ".zen", "config.yaml"))
+			if strings.Contains(string(d), "mgreau/zen") {
+				t.Fatal("AddRepo wrote to ~/.zen despite ZEN_HOME being set")
+			}
+		}
+	}
+}
+
+// AddRepo must not write an entry zen setup's strict check would reject:
+// zen repo add takes the short name from a directory name, which can hold a
+// space.
+func TestAddRepoRejectsInvalidNames(t *testing.T) {
+	const orig = "repos:\n  mono:\n    full_name: chainguard-dev/mono\n    base_path: ~/git/mono-base\n"
+	writeTestConfig(t, orig)
+	home := os.Getenv("HOME")
+	for _, tc := range []struct{ short, full string }{
+		{"my app", "mgreau/zen"},
+		{"-zen", "mgreau/zen"},
+		{"zen", "zen"},
+	} {
+		if _, err := AddRepo(tc.short, RepoConfig{FullName: tc.full, BasePath: filepath.Join(home, "src")}); err == nil {
+			t.Errorf("AddRepo(%q, %q) succeeded, want an error", tc.short, tc.full)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".zen", "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != orig {
+		t.Errorf("config changed after rejected AddRepo calls:\n%s", raw)
 	}
 }

@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/mgreau/zen/internal/filelock"
 	"github.com/mgreau/zen/internal/ui"
 )
 
@@ -30,7 +30,7 @@ var staleLockAge = 10 * time.Minute
 // is an flock on a stable sibling file, .<repo>.zen.lock, which other tools
 // that change the origin checkout can take too.
 type RepoLock struct {
-	file *os.File
+	lock *filelock.Lock
 }
 
 // repoLockPath returns the sibling lock file path for originPath, resolving
@@ -53,35 +53,19 @@ func AcquireRepoLock(originPath string) (*RepoLock, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := filelock.Acquire(path)
 	if err != nil {
-		return nil, fmt.Errorf("opening repository lock: %w", err)
-	}
-	for {
-		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX)
-		if err != syscall.EINTR {
-			break
-		}
-	}
-	if err != nil {
-		file.Close()
 		return nil, fmt.Errorf("locking repository: %w", err)
 	}
-	return &RepoLock{file: file}, nil
+	return &RepoLock{lock: lock}, nil
 }
 
 // Release unlocks and closes the lock. It is safe to call more than once.
 func (lock *RepoLock) Release() error {
-	if lock == nil || lock.file == nil {
+	if lock == nil {
 		return nil
 	}
-	unlockErr := syscall.Flock(int(lock.file.Fd()), syscall.LOCK_UN)
-	closeErr := lock.file.Close()
-	lock.file = nil
-	if unlockErr != nil {
-		return unlockErr
-	}
-	return closeErr
+	return lock.lock.Release()
 }
 
 // RemoveStaleLock removes lockFile if it is a regular file last modified more
