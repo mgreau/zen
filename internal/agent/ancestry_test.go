@@ -2,6 +2,8 @@ package agent
 
 import (
 	"os"
+	"os/exec"
+	"runtime"
 	"testing"
 )
 
@@ -27,6 +29,13 @@ func TestDescendsFrom(t *testing.T) {
 }
 
 func TestParentPIDOfSelf(t *testing.T) {
+	// Off Linux, parentPID runs ps, which can be missing or refused in a
+	// sandbox such as the Nix build sandbox on macOS.
+	if runtime.GOOS != "linux" {
+		if _, err := exec.LookPath("ps"); err != nil {
+			t.Skip("ps not installed")
+		}
+	}
 	if got := parentPID(os.Getpid()); got != os.Getppid() {
 		t.Errorf("parentPID(self) = %d, want %d", got, os.Getppid())
 	}

@@ -97,7 +97,7 @@ func TestOpenFindKillWindow(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	wtPath := canonical(t.TempDir())
 
-	if err := OpenWindow(wtPath, "sleep 300"); err != nil {
+	if _, err := OpenWindow(wtPath, "sleep 300"); err != nil {
 		t.Fatalf("OpenWindow: %v", err)
 	}
 	wins, err := WindowsFor(wtPath)

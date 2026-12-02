@@ -200,7 +200,7 @@ func closeWorktree(match *wt.Worktree) error {
 		client:        tmux.ClientName(),
 	}
 	if match.Type == wt.TypePRReview {
-		head, err := reviewPRHead(match)
+		head, err := lookupPRHead(match)
 		if err != nil {
 			return fmt.Errorf("%s: %w; nothing was closed", match.Name, err)
 		}
@@ -216,6 +216,9 @@ func closeWorktree(match *wt.Worktree) error {
 	}
 	return nil
 }
+
+// lookupPRHead is reviewPRHead, replaceable in tests.
+var lookupPRHead = reviewPRHead
 
 // reviewPRHead asks GitHub for the head commit of a review worktree's PR.
 func reviewPRHead(match *wt.Worktree) (string, error) {

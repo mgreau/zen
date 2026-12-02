@@ -472,3 +472,33 @@ func TestCheckRemovableReview(t *testing.T) {
 		t.Fatal("check removed the worktree")
 	}
 }
+
+func TestCheckRemovableCannotInspect(t *testing.T) {
+	origin, _ := removalFixture(t)
+
+	// A path below a regular file cannot be inspected, which is not the
+	// same as the worktree being gone.
+	file := filepath.Join(t.TempDir(), "file")
+	writeRemovalFile(t, filepath.Dir(file), "file", "x")
+	if err := CheckRemovable(origin, filepath.Join(file, "wt")); err == nil || !strings.Contains(err.Error(), "inspect worktree") {
+		t.Errorf("CheckRemovable(below a file) = %v, want an inspect error", err)
+	}
+
+	// A directory git does not know cannot be checked, so it must not pass.
+	plain := t.TempDir()
+	if err := CheckRemovable(origin, plain); err == nil {
+		t.Error("CheckRemovable(not a worktree) = nil, want an error")
+	}
+	if err := checkHeadReachable(plain); !errors.Is(err, ErrWorktreeLocalCommits) {
+		t.Errorf("checkHeadReachable(not a worktree) = %v, want ErrWorktreeLocalCommits", err)
+	}
+}
+
+func TestForcePushHint(t *testing.T) {
+	got := forcePushHint(58)
+	for _, want := range []string{"force-pushed", "zen review 58"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("forcePushHint(58) = %q, want it to mention %q", got, want)
+		}
+	}
+}
