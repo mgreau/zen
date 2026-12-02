@@ -3,8 +3,12 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/mgreau/zen/internal/tmux"
 )
 
 func TestRepoFullName(t *testing.T) {
@@ -608,7 +612,8 @@ func TestEquivalent(t *testing.T) {
 		{"identical", base, true},
 		{"defaults spelled out", base + "poll_interval: 5m\nagent: claude\nclaude_bin: claude\nwatch:\n  dispatch_interval: 10s\n  concurrency: 2\n  max_retries: 5\nslack:\n  emoji: claudecode\n", true},
 		{"same duration written differently", base + "poll_interval: 300s\nwatch:\n  cleanup_after_merge: 60m\n", true},
-		{"empty lists", base + "authors: []\nwatch_paths: []\n", true},
+		{"empty lists", base + "authors: []\nwatch_paths: []\nnotify:\n  command: \"\"\n  events: []\n", true},
+		{"different notify command", base + "notify:\n  command: echo hi\n", false},
 		{"deprecated key", base + "watch:\n  cleanup_after_days: 9\n", true},
 		{"default layout spelled out", base + "worktree_layout: sibling\n", true},
 		{"different layout", base + "worktree_layout: nested\n", false},
@@ -753,5 +758,196 @@ func TestWorktreeLayoutForFallsBackToSibling(t *testing.T) {
 		if got := cfg.WorktreeLayoutFor(repo); got != LayoutSibling {
 			t.Errorf("WorktreeLayoutFor(%q) = %q, want %q", repo, got, LayoutSibling)
 		}
+	}
+}
+
+func TestLoadNotifyEvents(t *testing.T) {
+	for _, tt := range []struct {
+		events  string
+		wantErr bool
+	}{
+		{"[session-waiting, digest]", false},
+		{"[]", false},
+		{"[session-wating]", true},
+	} {
+		dir := t.TempDir()
+		t.Setenv("ZEN_HOME", dir)
+		yml := "notify:\n  command: echo hi\n  events: " + tt.events + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(yml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load()
+		if (err != nil) != tt.wantErr {
+			t.Errorf("events %s: Load() error = %v, wantErr %v", tt.events, err, tt.wantErr)
+		}
+		if err != nil && !strings.Contains(err.Error(), "invalid notify event") {
+			t.Errorf("events %s: Load() error = %v, want an invalid event error", tt.events, err)
+		}
+	}
+}
+
+func TestTmuxConfig(t *testing.T) {
+	t.Setenv("HOME", "/home/u")
+	var c TmuxConfig
+	if got := c.GetAgentsWindowDir(); got != "/home/u/git" {
+		t.Errorf("default agents dir = %q", got)
+	}
+	c.AgentsWindowDir = "~/src/work"
+	if got := c.GetAgentsWindowDir(); got != "/home/u/src/work" {
+		t.Errorf("agents dir = %q", got)
+	}
+	c.AgentsWindowDir = "/srv/code"
+	if got := c.GetAgentsWindowDir(); got != "/srv/code" {
+		t.Errorf("absolute agents dir = %q", got)
+	}
+
+	// The first-window command is opt-in: unset types nothing.
+	dir := t.TempDir()
+	t.Setenv("ZEN_HOME", dir)
+	yml := "tmux:\n  agents_window: true\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(yml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Tmux.FirstWindow("zen"); got != "" {
+		t.Errorf("unset first_window_command gave %q, want none", got)
+	}
+	if got := (TmuxConfig{FirstWindowCommand: "zen inbox"}).FirstWindow("/opt/bin/zen"); got != "/opt/bin/zen inbox" {
+		t.Errorf("first window = %q, want zen's full path", got)
+	}
+	if !cfg.Tmux.AgentsWindow {
+		t.Error("agents_window: true did not load")
+	}
+}
+
+func TestLoadTerminalEvents(t *testing.T) {
+	for _, tt := range []struct {
+		events      string
+		wantUnknown []string
+	}{
+		{"[stop, stop_failure, permission_prompt, idle_prompt]", nil},
+		{"[]", nil},
+		// Unknown values load, so a new Claude type works, but are reported.
+		{"[stop, permision_prompt]", []string{"permision_prompt"}},
+	} {
+		dir := t.TempDir()
+		t.Setenv("ZEN_HOME", dir)
+		yml := "notify:\n  terminal_events: " + tt.events + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(yml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("terminal_events %s: Load() = %v", tt.events, err)
+		}
+		if got := cfg.Notify.UnknownTerminalEvents(); !slices.Equal(got, tt.wantUnknown) {
+			t.Errorf("terminal_events %s: unknown = %q, want %q", tt.events, got, tt.wantUnknown)
+		}
+	}
+}
+
+func TestTerminalNotifyDefaultsOff(t *testing.T) {
+	var n NotifyConfig
+	if n.TerminalEnabled() {
+		t.Error("notify.terminal unset = on, want off until zen setup tmux turns it on")
+	}
+	on, off := true, false
+	if !(NotifyConfig{Terminal: &on}).TerminalEnabled() || (NotifyConfig{Terminal: &off}).TerminalEnabled() {
+		t.Error("an explicit notify.terminal is not honored")
+	}
+}
+
+func TestEnableTerminalNotify(t *testing.T) {
+	write := func(content string) string {
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for name, tc := range map[string]struct {
+		in      string
+		changed bool
+		want    string // substring of the result
+	}{
+		"no notify section": {"# mine\nterminal: tmux\n", true, "notify:\n    terminal: true"},
+		"notify without it": {"notify:\n  command: echo hi\n", true, "terminal: true"},
+		"explicitly false":  {"notify:\n  terminal: false\n", false, "terminal: false"},
+		"already true":      {"notify:\n  terminal: true\n", false, "terminal: true"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := write(tc.in)
+			changed, err := EnableTerminalNotify(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _ := os.ReadFile(p)
+			if changed != tc.changed || !strings.Contains(string(got), tc.want) {
+				t.Errorf("changed = %v, file:\n%s\nwant changed = %v and %q", changed, got, tc.changed, tc.want)
+			}
+			if tc.in[0] == '#' && !strings.Contains(string(got), "# mine") {
+				t.Errorf("comment lost:\n%s", got)
+			}
+		})
+	}
+	if changed, err := EnableTerminalNotify(filepath.Join(t.TempDir(), "missing.yaml")); changed || err != nil {
+		t.Errorf("missing file = %v, %v, want no change and no error", changed, err)
+	}
+}
+
+func TestEnableTerminalNotifyErrors(t *testing.T) {
+	write := func(content string) string {
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for name, path := range map[string]string{
+		"unreadable":       t.TempDir(), // a directory
+		"not yaml":         write("notify: [unclosed\n"),
+		"not a mapping":    write("- a\n- b\n"),
+		"notify not a map": write("notify: yes please\n"),
+	} {
+		if changed, err := EnableTerminalNotify(path); changed || err == nil {
+			t.Errorf("%s: = %v, %v, want an error and no change", name, changed, err)
+		}
+	}
+	// An empty notify: key is a null value, which is filled in.
+	p := write("notify:\n")
+	if changed, err := EnableTerminalNotify(p); !changed || err != nil {
+		t.Errorf("null notify = %v, %v, want a change", changed, err)
+	}
+	if got, _ := os.ReadFile(p); !strings.Contains(string(got), "terminal: true") {
+		t.Errorf("null notify not filled in:\n%s", got)
+	}
+	// An unwritable file is an error.
+	ro := write("repos: {}\n")
+	os.Chmod(ro, 0o400)
+	if os.Geteuid() != 0 {
+		if _, err := EnableTerminalNotify(ro); err == nil {
+			t.Error("read-only file: want a write error")
+		}
+	}
+}
+
+func TestLoadTerminalSequence(t *testing.T) {
+	for seq, wantErr := range map[string]bool{"osc9": false, "osc777": false, "auto": false, "osc99": true} {
+		dir := t.TempDir()
+		t.Setenv("ZEN_HOME", dir)
+		yml := "notify:\n  terminal_sequence: " + seq + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(yml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load()
+		if (err != nil) != wantErr {
+			t.Errorf("terminal_sequence %s: Load() = %v, wantErr %v", seq, err, wantErr)
+		}
+	}
+	if got := (NotifyConfig{}).GetTerminalSequence(); got != tmux.SequenceAuto {
+		t.Errorf("default sequence = %q, want auto", got)
 	}
 }

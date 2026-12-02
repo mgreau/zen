@@ -45,6 +45,10 @@ func (f *fakeTerm) OpenTab(_, command string) (terminal.Outcome, error) {
 }
 
 func TestOpenTab(t *testing.T) {
+	orig := cfg
+	t.Cleanup(func() { cfg = orig })
+	cfg = &config.Config{}
+
 	ag := agent.New(agent.Claude, "claude")
 	build := func(a agent.Agent) string { return a.StartCommand("hi", "") }
 
