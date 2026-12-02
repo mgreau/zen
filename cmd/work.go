@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -23,12 +24,19 @@ var workCmd = &cobra.Command{
 
 var workNewCmd = &cobra.Command{
 	Use:   "new <repo> <branch> [context]",
-	Short: "Create a new feature worktree and open in iTerm2",
-	Long: `Create a new feature worktree from origin/main and open it in a new iTerm2 tab.
+	Short: "Create a new feature worktree and open it in a terminal",
+	Long: `Create a new feature worktree from origin/main and open the agent in it, in a
+new tab or window of the configured terminal.
 
-The branch will be prefixed with mgreau/ per naming convention. The branch
-name must be a single path segment: no "/", whitespace, or leading "-".
-Optionally provide a context string to use as the initial Claude prompt.`,
+The branch is prefixed with branch_prefix from ~/.zen/config.yaml, or with
+your git user.name when that is unset. The branch name must be a single
+path segment: no "/", whitespace, or leading "-".
+
+Optionally give the agent's initial prompt, either as the context argument
+or with --context-file. Use --context-file for a long prompt such as a
+hand-off: zen copies the file into the worktree (.zen/INITIAL_PROMPT.md) and
+the agent reads it from there, so the prompt never goes on the command line
+that opens the terminal.`,
 	Args: cobra.RangeArgs(2, 3),
 	RunE: runWorkNew,
 }
@@ -55,15 +63,17 @@ var workResumeCmd = &cobra.Command{
 }
 
 var (
-	workNewNoITerm  bool
-	workNewModel    string
-	workDeleteForce bool
-	workDeleteKeep  bool
+	workNewNoITerm     bool
+	workNewModel       string
+	workNewContextFile string
+	workDeleteForce    bool
+	workDeleteKeep     bool
 )
 
 func init() {
 	workNewCmd.Flags().BoolVar(&workNewNoITerm, "no-terminal", false, "Create worktree only, don't open terminal tab")
 	workNewCmd.Flags().StringVarP(&workNewModel, "model", "m", "", "Model to use (agent-specific, e.g. opus or gpt-5-codex)")
+	workNewCmd.Flags().StringVar(&workNewContextFile, "context-file", "", "Read the agent's initial prompt from this file (instead of the context argument)")
 	addAgentFlag(workNewCmd)
 	addStackFlag(workNewCmd)
 	workDeleteCmd.Flags().BoolVarP(&workDeleteForce, "force", "f", false, "Skip confirmation")
@@ -82,6 +92,7 @@ type WorkEntry struct {
 }
 
 func runWork(cmd *cobra.Command, args []string) error {
+	ensureImportPrompt()
 	wts, err := wt.ListAll(cfg)
 	if err != nil {
 		return fmt.Errorf("listing worktrees: %w", err)
@@ -153,6 +164,27 @@ func validateWorkBranch(branch string) error {
 	return nil
 }
 
+// maxContextFileBytes caps a --context-file. The agent gets the file as one
+// argument ("$(cat file)"), and Linux refuses a single argument over 128 KiB
+// when the shell execs the agent ("Argument list too long"), after the
+// worktree already exists. 100 KiB leaves room for the rest of the command.
+const maxContextFileBytes = 100 << 10
+
+// readContextFile reads a --context-file, rejecting an empty or oversized one.
+func readContextFile(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading --context-file: %w", err)
+	}
+	if strings.TrimSpace(string(data)) == "" {
+		return nil, fmt.Errorf("--context-file %s is empty", path)
+	}
+	if len(data) > maxContextFileBytes {
+		return nil, fmt.Errorf("--context-file %s is %s, over the %s limit (the agent takes the prompt as one command-line argument); shorten it", path, humanSize(int64(len(data))), humanSize(maxContextFileBytes))
+	}
+	return data, nil
+}
+
 func runWorkNew(cmd *cobra.Command, args []string) error {
 	repo := args[0]
 	branch := args[1]
@@ -163,6 +195,19 @@ func runWorkNew(cmd *cobra.Command, args []string) error {
 	if len(args) == 3 {
 		context = args[2]
 	}
+	// Read the context file before creating anything, so a bad path fails
+	// before a retry would hit "worktree already exists".
+	var contextFromFile []byte
+	if workNewContextFile != "" {
+		if context != "" {
+			return fmt.Errorf("give the initial prompt as the context argument or with --context-file, not both")
+		}
+		data, err := readContextFile(workNewContextFile)
+		if err != nil {
+			return err
+		}
+		contextFromFile = data
+	}
 
 	// Resolve the agent first: a bad --agent must fail before anything is
 	// created, or a retry hits "worktree already exists".
@@ -170,11 +215,14 @@ func runWorkNew(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	ensureImportPrompt()
 
 	// Validate repo exists in config
 	basePath := cfg.RepoBasePath(repo)
 	if basePath == "" {
-		return fmt.Errorf("unknown repo %q — check ~/.zen/config.yaml", repo)
+		names := cfg.RepoNames()
+		sort.Strings(names)
+		return fmt.Errorf("unknown repo %q (configured: %s) — check ~/.zen/config.yaml", repo, strings.Join(names, ", "))
 	}
 
 	// Construct paths
@@ -218,6 +266,16 @@ func runWorkNew(cmd *cobra.Command, args []string) error {
 
 	printStack(stack)
 	launchCmd := func(a agent.Agent) string { return stack.Apply(a, worktreePath).StartCommand(context, workNewModel) }
+	if contextFromFile != nil {
+		promptPath, err := agent.StageInitialPrompt(worktreePath, contextFromFile)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("  Prompt: %s\n", ui.ShortenHome(promptPath, home))
+		launchCmd = func(a agent.Agent) string {
+			return stack.Apply(a, worktreePath).StartCommandFromFile(promptPath, workNewModel)
+		}
+	}
 
 	if workNewNoITerm {
 		fmt.Println()

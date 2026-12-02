@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/mgreau/zen/internal/agent"
 	"github.com/mgreau/zen/internal/config"
@@ -67,27 +69,93 @@ func printStack(ref *config.StackRef) {
 	}
 }
 
+// prepareLaunch readies the agent to launch in workDir (starting Codex's
+// remote-control daemon when needed), reporting progress and any fallback.
+func prepareLaunch(ag agent.Agent, workDir string) agent.Agent {
+	if ag.NeedsLaunchPrep() {
+		ui.LogInfo(fmt.Sprintf("Preparing %s remote control...", ag.Kind()))
+	}
+	prepared, err := ag.PrepareLaunch(workDir)
+	if err != nil {
+		ui.LogWarn(fmt.Sprintf("%s remote control unavailable, launching without it: %v", ag.Kind(), err))
+	}
+	return prepared
+}
+
 // hasAgentSession reports whether the agent has any session for the worktree.
 func hasAgentSession(ag agent.Agent, worktreePath string) bool {
 	sessions, _ := ag.FindSessions(worktreePath)
 	return len(sessions) > 0
 }
 
-// ensureReviewPrompt installs the embedded /review-pr slash-command prompt into
-// the agent's prompts directory if it is not already present.
-func ensureReviewPrompt(ag agent.Agent) {
-	data, err := fs.ReadFile(EmbeddedCommands, "commands/review-pr.md")
+// ensurePrompts installs each embedded slash-command prompt that works with
+// ag (see promptSupported) and is not in its prompts directory yet, so a zen
+// upgrade brings new prompts without running zen setup again. Prompts already
+// there are left alone.
+func ensurePrompts(ag agent.Agent) {
+	ensurePromptsFrom(EmbeddedCommands, ag)
+}
+
+// ensurePromptsFrom is ensurePrompts reading the prompts from fsys's
+// commands directory, and returns the names it installed.
+func ensurePromptsFrom(fsys fs.FS, ag agent.Agent) []string {
+	entries, err := fs.ReadDir(fsys, "commands")
 	if err != nil {
-		return // no embedded prompt (shouldn't happen in a proper build)
+		return nil // no embedded prompts (shouldn't happen in a proper build)
 	}
-	installed, err := ag.EnsurePrompt("review-pr", data)
+	var installed []string
+	for _, e := range entries {
+		if e.IsDir() || !promptSupported(e.Name(), ag) {
+			continue
+		}
+		data, err := fs.ReadFile(fsys, "commands/"+e.Name())
+		if err != nil {
+			continue
+		}
+		name := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
+		wrote, err := ag.EnsurePrompt(name, data)
+		if err != nil {
+			ui.LogInfo(fmt.Sprintf("Warning: could not install /%s prompt: %v", name, err))
+			continue
+		}
+		if wrote {
+			ui.LogInfo(fmt.Sprintf("Installed /%s prompt for %s", name, ag.Kind()))
+			installed = append(installed, name)
+		}
+	}
+	return installed
+}
+
+// ensureImportPrompt installs /zen-import for Claude Code when it is
+// missing. /zen-import is typed in a Claude session zen didn't start, so it
+// can't be installed on first use like /review-pr; zen installs it from
+// commands you run anyway. It installs only that prompt, and only for someone
+// who already has zen's /review-pr in ~/.claude/commands (from zen setup or a
+// review), so a user who declined the prompts at setup, or who only uses
+// Codex, gets nothing.
+func ensureImportPrompt() {
+	ensureImportPromptFrom(EmbeddedCommands)
+}
+
+func ensureImportPromptFrom(fsys fs.FS) []string {
+	ag := cfg.NewAgent(string(agent.Claude))
+	if _, err := os.Stat(filepath.Join(ag.PromptsDir(), "review-pr.md")); err != nil {
+		return nil
+	}
+	data, err := fs.ReadFile(fsys, "commands/zen-import.md")
 	if err != nil {
-		ui.LogInfo(fmt.Sprintf("Warning: could not install /review-pr prompt: %v", err))
-		return
+		return nil
 	}
-	if installed {
-		ui.LogInfo(fmt.Sprintf("Installed /review-pr prompt for %s", ag.Kind()))
+	wrote, err := ag.EnsurePrompt("zen-import", data)
+	if err != nil {
+		ui.LogInfo(fmt.Sprintf("Warning: could not install /zen-import prompt: %v", err))
+		return nil
 	}
+	if !wrote {
+		return nil
+	}
+	ui.LogInfo("Installed /zen-import prompt for claude")
+	return []string{"zen-import"}
 }
 
 // humanSize formats a byte count for display.
@@ -122,10 +190,11 @@ func forgetTerminalSession(worktreePath string) {
 // tab where the agent already runs, in which case the command did not run.
 //
 // build makes the command from an agent. openTab passes it ag set up for t
-// (see terminal.AgentFor); printing build(ag) instead gives the plain command
+// (see terminal.AgentFor) and readied by prepareLaunch, which may start
+// Codex's remote-control daemon; printing build(ag) instead gives the plain command
 // for the user to run themselves.
 func openTab(t terminal.Terminal, workDir string, ag agent.Agent, build func(agent.Agent) string) error {
-	outcome, err := t.OpenTab(workDir, build(terminal.AgentFor(t, ag)))
+	outcome, err := t.OpenTab(workDir, build(prepareLaunch(terminal.AgentFor(t, ag), workDir)))
 	if err != nil {
 		return fmt.Errorf("opening %s %s: %w", t.Name(), t.Unit(), err)
 	}

@@ -13,9 +13,10 @@ import (
 // parsing delegate to the internal/session package, which implements Claude's
 // per-project ~/.claude/projects/<encoded-path>/*.jsonl layout.
 type claudeAgent struct {
-	bin      string
-	stack    *Stack
-	settings string // extra settings JSON for --settings; empty for none
+	bin           string
+	stack         *Stack
+	settings      string // extra settings JSON for --settings; empty for none
+	remoteControl bool
 }
 
 func (a *claudeAgent) Kind() Kind  { return Claude }
@@ -27,6 +28,11 @@ func (a *claudeAgent) WithStack(st *Stack) Agent {
 	return &c
 }
 
+// PrepareLaunch has nothing to do: --remote-control is a plain flag.
+func (a *claudeAgent) PrepareLaunch(string) (Agent, error) { return a, nil }
+
+func (a *claudeAgent) NeedsLaunchPrep() bool { return false }
+
 // command returns the claude invocation every command starts with.
 func (a *claudeAgent) command() string {
 	cmd := a.stack.launchPrefix(a.bin)
@@ -37,14 +43,24 @@ func (a *claudeAgent) command() string {
 }
 
 func (a *claudeAgent) StartCommand(prompt, model string) string {
+	return a.startCommand(quotedPrompt(prompt), model)
+}
+
+func (a *claudeAgent) StartCommandFromFile(path, model string) string {
+	return a.startCommand(promptFromFile(path), model)
+}
+
+// startCommand takes the prompt as a shell word that is already quoted, or
+// "" for none.
+func (a *claudeAgent) startCommand(promptWord, model string) string {
 	cmd := a.command()
 	if model != "" {
 		cmd += " --model " + shellQuote(model)
 	}
-	if prompt != "" {
-		cmd += " " + shellQuote(prompt)
+	if promptWord != "" {
+		cmd += " " + promptWord
 	}
-	return cmd
+	return cmd + a.remoteControlFlag()
 }
 
 func (a *claudeAgent) ResumeCommand(sessionID, model string) string {
@@ -52,7 +68,17 @@ func (a *claudeAgent) ResumeCommand(sessionID, model string) string {
 	if model != "" {
 		cmd += " --model " + shellQuote(model)
 	}
-	return cmd + " --resume " + shellQuote(sessionID)
+	return cmd + " --resume " + shellQuote(sessionID) + a.remoteControlFlag()
+}
+
+// remoteControlFlag is appended last: --remote-control takes an optional
+// session name, so placed before the prompt it would swallow the prompt as
+// that name and start an empty session.
+func (a *claudeAgent) remoteControlFlag() string {
+	if a.remoteControl {
+		return " --remote-control"
+	}
+	return ""
 }
 
 // ContextFile is CLAUDE.local.md so the repo's own CLAUDE.md is never touched.
