@@ -67,6 +67,19 @@ func printStack(ref *config.StackRef) {
 	}
 }
 
+// prepareLaunch readies the agent to launch in workDir (starting Codex's
+// remote-control daemon when needed), reporting progress and any fallback.
+func prepareLaunch(ag agent.Agent, workDir string) agent.Agent {
+	if ag.NeedsLaunchPrep() {
+		ui.LogInfo(fmt.Sprintf("Preparing %s remote control...", ag.Kind()))
+	}
+	prepared, err := ag.PrepareLaunch(workDir)
+	if err != nil {
+		ui.LogWarn(fmt.Sprintf("%s remote control unavailable, launching without it: %v", ag.Kind(), err))
+	}
+	return prepared
+}
+
 // hasAgentSession reports whether the agent has any session for the worktree.
 func hasAgentSession(ag agent.Agent, worktreePath string) bool {
 	sessions, _ := ag.FindSessions(worktreePath)
@@ -122,10 +135,11 @@ func forgetTerminalSession(worktreePath string) {
 // tab where the agent already runs, in which case the command did not run.
 //
 // build makes the command from an agent. openTab passes it ag set up for t
-// (see terminal.AgentFor); printing build(ag) instead gives the plain command
+// (see terminal.AgentFor) and readied by prepareLaunch, which may start
+// Codex's remote-control daemon; printing build(ag) instead gives the plain command
 // for the user to run themselves.
 func openTab(t terminal.Terminal, workDir string, ag agent.Agent, build func(agent.Agent) string) error {
-	outcome, err := t.OpenTab(workDir, build(terminal.AgentFor(t, ag)))
+	outcome, err := t.OpenTab(workDir, build(prepareLaunch(terminal.AgentFor(t, ag), workDir)))
 	if err != nil {
 		return fmt.Errorf("opening %s %s: %w", t.Name(), t.Unit(), err)
 	}
