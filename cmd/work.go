@@ -217,12 +217,12 @@ func runWorkNew(cmd *cobra.Command, args []string) error {
 	}
 
 	printStack(stack)
-	launchCmd := stack.Apply(ag, worktreePath).StartCommand(context, workNewModel)
+	launchCmd := func(a agent.Agent) string { return stack.Apply(a, worktreePath).StartCommand(context, workNewModel) }
 
 	if workNewNoITerm {
 		fmt.Println()
 		fmt.Println(ui.BoldText("Open manually:"))
-		fmt.Printf("  cd %s && %s\n", worktreePath, launchCmd)
+		fmt.Printf("  cd %s && %s\n", worktreePath, launchCmd(ag))
 		return nil
 	}
 
@@ -232,11 +232,9 @@ func runWorkNew(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	if err := term.OpenTab(worktreePath, launchCmd); err != nil {
-		return fmt.Errorf("opening %s tab: %w", term.Name(), err)
+	if err := openTab(term, worktreePath, ag, launchCmd); err != nil {
+		return err
 	}
-
-	ui.LogSuccess(fmt.Sprintf("%s tab opened", term.Name()))
 	fmt.Println()
 	return nil
 }

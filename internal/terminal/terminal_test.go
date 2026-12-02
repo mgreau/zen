@@ -1,10 +1,14 @@
 package terminal
 
 import (
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/mgreau/zen/internal/agent"
 	"github.com/mgreau/zen/internal/agentdeck/agentdecktest"
+	"github.com/mgreau/zen/internal/tmux"
 )
 
 func TestNewTerminal(t *testing.T) {
@@ -87,5 +91,100 @@ func TestForgetSession(t *testing.T) {
 	}
 	if got := calls(); !reflect.DeepEqual(got, agentdecktest.Removed) {
 		t.Errorf("agent-deck calls = %q, want %q", got, agentdecktest.Removed)
+	}
+}
+
+func TestDescribe(t *testing.T) {
+	tmux := &TmuxTerminal{}
+	tests := []struct {
+		term Terminal
+		o    Outcome
+		want string
+	}{
+		{&ITermTerminal{}, Opened, "iTerm2 tab opened"},
+		{tmux, Opened, "tmux window opened"},
+		{tmux, Reused, "Started in the worktree's existing tmux window"},
+		{tmux, AlreadyRunning, "The agent is already running in the worktree's tmux window: switched to it"},
+	}
+	for _, tt := range tests {
+		if got := Describe(tt.term, tt.o); got != tt.want {
+			t.Errorf("Describe(%s, %d) = %q, want %q", tt.term.Name(), tt.o, got, tt.want)
+		}
+	}
+}
+
+func TestAgentFor(t *testing.T) {
+	ag := agent.New(agent.Claude, "claude")
+	if got := AgentFor(&TmuxTerminal{}, ag).StartCommand("", ""); !strings.Contains(got, "--settings") {
+		t.Errorf("tmux: %q, want the status hooks", got)
+	}
+	if got := AgentFor(&ITermTerminal{}, ag).StartCommand("", ""); got != "claude" {
+		t.Errorf("iTerm: %q, want no hooks", got)
+	}
+}
+
+func TestUnit(t *testing.T) {
+	for typ, want := range map[string]string{
+		"iterm": "tab", "macos": "tab", "ghostty": "window", "kitty": "window",
+		"tmux": "window", "agent-deck": "session",
+	} {
+		term, err := NewTerminal(typ)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := term.Unit(); got != want {
+			t.Errorf("%s: Unit() = %q, want %q", typ, got, want)
+		}
+	}
+}
+
+func TestTmuxOutcome(t *testing.T) {
+	boom := errors.New("boom")
+	for _, tt := range []struct {
+		in   tmux.Outcome
+		want Outcome
+	}{
+		{tmux.NewWindow, Opened}, {tmux.Reused, Reused}, {tmux.AlreadyRunning, AlreadyRunning},
+	} {
+		if got, err := tmuxOutcome(tt.in, boom); got != tt.want || err != boom {
+			t.Errorf("tmuxOutcome(%d) = %d, %v; want %d, %v", tt.in, got, err, tt.want, boom)
+		}
+	}
+	if got, err := opened(nil); got != Opened || err != nil {
+		t.Errorf("opened(nil) = %d, %v", got, err)
+	}
+}
+
+// Outside tmux, opening fails with ErrNotInTmux, in the foreground and the
+// background alike.
+func TestTmuxTerminalOutsideTmux(t *testing.T) {
+	t.Setenv("TMUX", "")
+	term := &TmuxTerminal{}
+	if _, err := term.OpenTab("/w", "claude"); !errors.Is(err, tmux.ErrNotInTmux) {
+		t.Errorf("OpenTab outside tmux: %v, want ErrNotInTmux", err)
+	}
+	if _, err := OpenInBackground(term, "/w", "claude"); !errors.Is(err, tmux.ErrNotInTmux) {
+		t.Errorf("OpenInBackground outside tmux: %v, want ErrNotInTmux", err)
+	}
+}
+
+// fakeTerminal records OpenTab calls and has no background opener.
+type fakeTerminal struct {
+	ITermTerminal
+	opened  []string
+	outcome Outcome
+	err     error
+}
+
+func (f *fakeTerminal) OpenTab(workDir, command string) (Outcome, error) {
+	f.opened = append(f.opened, workDir+" "+command)
+	return f.outcome, f.err
+}
+
+func TestOpenInBackgroundFallsBack(t *testing.T) {
+	f := &fakeTerminal{outcome: Reused}
+	got, err := OpenInBackground(f, "/w", "claude")
+	if err != nil || got != Reused || !reflect.DeepEqual(f.opened, []string{"/w claude"}) {
+		t.Errorf("OpenInBackground = %d, %v, opened %q; want OpenTab called once", got, err, f.opened)
 	}
 }
