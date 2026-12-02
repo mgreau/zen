@@ -19,12 +19,15 @@ func homeDir() string {
 	return os.Getenv("HOME")
 }
 
+// confirmRegistration asks the offerRegisterRepo question; a seam for tests.
+var confirmRegistration = ui.ConfirmYesDefault
+
 // offerRegisterRepo interactively offers to add a detected clone to the
 // config on first use. On acceptance it persists the entry and updates the
 // in-memory cfg so the current command can proceed. Returns true if the
 // repo was registered.
 func offerRegisterRepo(info gitrepo.Info) bool {
-	if !ui.Interactive() {
+	if !promptInteractive() {
 		return false
 	}
 	// Already registered under some short name — nothing to offer.
@@ -36,7 +39,7 @@ func offerRegisterRepo(info gitrepo.Info) bool {
 
 	home := homeDir()
 	fmt.Printf("%s is not registered with zen yet.\n", info.FullName)
-	if !ui.ConfirmYesDefault(fmt.Sprintf("Register it as %q (worktrees in %s)? [Y/n]: ",
+	if !confirmRegistration(fmt.Sprintf("Register it as %q (worktrees in %s)? [Y/n]: ",
 		info.Short, ui.ShortenHome(info.BasePath, home))) {
 		return false
 	}
