@@ -42,7 +42,7 @@ var stackFlag string
 
 // addStackFlag registers the shared --stack flag on a command.
 func addStackFlag(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&stackFlag, "stack", "", "Agent stack to launch the session through: a path or a name on PATH (overrides config)")
+	cmd.Flags().StringVar(&stackFlag, "stack", "", "Agent stack to launch the session through: a path, a name on PATH, or a command with arguments (overrides config)")
 }
 
 // resolveStack picks and validates the agent stack for a session in repo, or

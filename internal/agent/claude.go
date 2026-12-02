@@ -29,7 +29,7 @@ func (a *claudeAgent) WithStack(st *Stack) Agent {
 
 // command returns the claude invocation every command starts with.
 func (a *claudeAgent) command() string {
-	cmd := a.stack.launchPrefix(a.bin)
+	cmd := a.stack.launchPrefix(Claude, a.bin)
 	if a.settings == "" {
 		return cmd
 	}

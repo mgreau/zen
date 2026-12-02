@@ -3,7 +3,9 @@ package config
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -239,5 +241,124 @@ repos:
 	r := c.Repos["app"]
 	if c.Stack != "top" || c.ReviewStack != "top-review" || r.Stack != "repo" || r.ReviewStack != "repo-review" {
 		t.Errorf("stack keys not parsed: %+v %+v", c, r)
+	}
+}
+
+func TestResolveStackCommand(t *testing.T) {
+	dir := stackFixture(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", dir)
+	spaced := filepath.Join(home, "My Stacks", "launch")
+	if err := os.MkdirAll(filepath.Dir(spaced), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(spaced, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	top := filepath.Join(dir, "top")
+
+	tests := []struct {
+		name, value  string
+		wantLauncher string
+		wantArgs     []string
+	}{
+		{"bare name with arguments", "top launch --stack /s/global claude --", top,
+			[]string{"launch", "--stack", "/s/global", "claude", "--"}},
+		{"path with arguments", top + " -d /s/global", top, []string{"-d", "/s/global"}},
+		{"tilde in an argument is expanded", "top -d ~/stacks/global -- ~", top,
+			[]string{"-d", filepath.Join(home, "stacks", "global"), "--", home}},
+		{"tilde inside an argument is kept", "top --dir=~/stacks a~/b", top, []string{"--dir=~/stacks", "a~/b"}},
+		{"agent placeholder is kept for the launch", "top launch {agent} --", top, []string{"launch", "{agent}", "--"}},
+		{"runs of whitespace separate words", "  top \t -a\n-b  ", top, []string{"-a", "-b"}},
+		{"single quotes keep a word whole", `top 'a b' 'c"d'`, top, []string{"a b", `c"d`}},
+		{"double quotes keep a word whole", `top "a b" "c'd" "e\"f\\g"`, top, []string{"a b", "c'd", `e"f\g`}},
+		{"backslash keeps the next character", `top a\ b \'c`, top, []string{"a b", "'c"}},
+		{"empty quoted argument", `top '' ""`, top, []string{"", ""}},
+		{"quoted executable path with arguments", `"~/My Stacks/launch" -x`, spaced, []string{"-x"}},
+		{"path with spaces that exists is one executable", "~/My Stacks/launch", spaced, nil},
+		{"quoted path alone", `'~/My Stacks/launch'`, spaced, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ref, err := (&Config{}).ResolveStack(WorkStack, "app", tt.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ref.Launcher != tt.wantLauncher {
+				t.Errorf("launcher = %q, want %q", ref.Launcher, tt.wantLauncher)
+			}
+			if !slices.Equal(ref.Args, tt.wantArgs) {
+				t.Errorf("args = %q, want %q", ref.Args, tt.wantArgs)
+			}
+			if want := strings.TrimSpace(tt.value); ref.Value != want {
+				t.Errorf("value = %q, want it as configured: %q", ref.Value, want)
+			}
+		})
+	}
+}
+
+func TestResolveStackCommandErrors(t *testing.T) {
+	dir := stackFixture(t)
+	t.Setenv("PATH", dir)
+	missing := filepath.Join(dir, "missing")
+
+	tests := []struct {
+		name, value string
+		wants       []string
+	}{
+		{"first word not on PATH", "no-such-stack launch claude", []string{`command "no-such-stack"`, "not found on PATH"}},
+		{"first word is a missing path", missing + " -d /s", []string{`command "` + missing + `"`, "does not exist"}},
+		{"first word is a directory", dir + " -d /s", []string{"is a directory"}},
+		{"unclosed single quote", "top 'a b", []string{"' quote that is never closed"}},
+		{"unclosed double quote", `top "a b`, []string{`" quote that is never closed`}},
+		{"trailing backslash", `top a\`, []string{"backslash"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ref, err := (&Config{Stack: tt.value}).ResolveStack(WorkStack, "app", "")
+			if err == nil {
+				t.Fatalf("ResolveStack() = %+v, want an error", ref)
+			}
+			var serr *StackError
+			if !errors.As(err, &serr) || serr.Value != tt.value || serr.Source != "stack" {
+				t.Errorf("error %v is not a *StackError naming the value and its key", err)
+			}
+			for _, w := range tt.wants {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q does not mention %q", err, w)
+				}
+			}
+		})
+	}
+}
+
+// A stack command must reach the launcher word for word once a shell runs the
+// command zen builds, with the agent's own arguments after the stack's.
+func TestStackCommandRunsWithItsArguments(t *testing.T) {
+	zen := t.TempDir()
+	t.Setenv("ZEN_HOME", zen)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	launcher := filepath.Join(dir, "launch")
+	script := "#!/bin/sh\nprintf 'dir=%s\\n' \"$AGENT_STACKS_DIR\"\nfor a in \"$@\"; do printf '[%s]\\n' \"$a\"; done\n"
+	if err := os.WriteFile(launcher, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ref, err := (&Config{Stack: launcher + ` run --stack ~/stacks/global 'two words' {agent} --`}).ResolveStack(ReviewStack, "app", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := ref.Apply(agent.New(agent.Codex, ""), "/w/app-pr-7").ResumeCommand("abc", "")
+	out, err := exec.Command("sh", "-c", command).CombinedOutput()
+	if err != nil {
+		t.Fatalf("running %q: %v\n%s", command, err, out)
+	}
+	want := "dir=" + filepath.Join(zen, "stacks", "app-pr-7") + "\n" +
+		"[run]\n[--stack]\n[" + filepath.Join(home, "stacks", "global") + "]\n[two words]\n[codex]\n[--]\n[resume]\n[abc]\n"
+	if string(out) != want {
+		t.Errorf("launcher saw:\n%s\nwant:\n%s", out, want)
 	}
 }
