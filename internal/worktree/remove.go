@@ -361,9 +361,15 @@ func verifyReviewHEAD(ctx context.Context, originPath, worktreePath string, prNu
 		return nil
 	}
 	if n, err := countCommits(worktreePath, prHead+"..HEAD"); err == nil {
-		return fmt.Errorf("%w: HEAD has %d commit(s) not in PR head %s", ErrWorktreeLocalCommits, n, abbrev(prHead))
+		return fmt.Errorf("%w: HEAD has %d commit(s) not in PR head %s%s", ErrWorktreeLocalCommits, n, abbrev(prHead), forcePushHint(prNumber))
 	}
-	return fmt.Errorf("%w: HEAD is not in PR head %s", ErrWorktreeLocalCommits, abbrev(prHead))
+	return fmt.Errorf("%w: HEAD is not in PR head %s%s", ErrWorktreeLocalCommits, abbrev(prHead), forcePushHint(prNumber))
+}
+
+// forcePushHint explains the other way HEAD ends up outside the PR head: the
+// author force-pushed while the worktree's agent ran, so it was not reset.
+func forcePushHint(prNumber int) string {
+	return fmt.Sprintf(" (if the author force-pushed, run `zen review %d` to reset the worktree to the PR head; it asks first. Otherwise push or save your commits)", prNumber)
 }
 
 // checkedOutBranch returns the branch checked out in worktreePath, or

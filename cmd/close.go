@@ -195,7 +195,7 @@ func closeWorktree(match *wt.Worktree) error {
 	plan := closePlan{
 		name:          match.Name,
 		path:          match.Path,
-		origin:        filepath.Join(cfg.RepoBasePath(match.Repo), match.Repo),
+		origin:        wt.OriginPath(cfg, match.Repo),
 		cleanSessions: match.Type == wt.TypeFeature,
 		client:        tmux.ClientName(),
 	}
@@ -636,6 +636,7 @@ func finishClose(ops closeOps, plan closePlan) error {
 		return fmt.Errorf("%s: %w; the worktree was kept", plan.name, err)
 	}
 	ui.LogSuccess(fmt.Sprintf("Removed worktree %s", ui.ShortenHome(plan.path, homeDir())))
+	forgetTerminalSession(plan.path)
 
 	if plan.cleanSessions {
 		cleanAllSessions(sessionPath, plan.path)

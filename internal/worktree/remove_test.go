@@ -465,6 +465,9 @@ func TestCheckRemovableReview(t *testing.T) {
 	if !errors.Is(err, ErrWorktreeLocalCommits) {
 		t.Fatalf("CheckRemovableReview() = %v, want ErrWorktreeLocalCommits", err)
 	}
+	if !strings.Contains(err.Error(), "zen review 123") {
+		t.Errorf("CheckRemovableReview() = %v, want a hint to run zen review 123 after a force-push", err)
+	}
 	if _, statErr := os.Stat(path); statErr != nil {
 		t.Fatal("check removed the worktree")
 	}
