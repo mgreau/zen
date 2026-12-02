@@ -9,6 +9,7 @@ import (
 
 	"github.com/mgreau/zen/internal/agent"
 	"github.com/mgreau/zen/internal/review"
+	"github.com/mgreau/zen/internal/worktree"
 )
 
 // pipeStdin replaces os.Stdin with the read end of a pipe holding input, the
@@ -158,5 +159,39 @@ func TestPrintDirections(t *testing.T) {
 	out, _ = captureStd(t, func() { printDirections("no public IPs") })
 	if !strings.Contains(out, "Directions:") || !strings.Contains(out, "no public IPs") {
 		t.Errorf("printDirections output = %q", out)
+	}
+}
+
+func TestRunReviewArgs(t *testing.T) {
+	// No PR number: print help and succeed.
+	var err error
+	captureStd(t, func() { err = runReview(reviewCmd, nil) })
+	if err != nil {
+		t.Errorf("runReview(no args) = %v, want nil", err)
+	}
+	// Directions follow the PR number; a bad number is rejected before any
+	// GitHub or config access.
+	captureStd(t, func() { err = runReview(reviewCmd, []string{"abc", "no public IPs"}) })
+	if err == nil || !strings.Contains(err.Error(), "invalid PR number") {
+		t.Errorf("runReview(bad PR number) = %v, want invalid PR number", err)
+	}
+}
+
+func TestOpenNewSessionPassesDirections(t *testing.T) {
+	t.Setenv("HOME", t.TempDir()) // ensureReviewPrompt installs under $HOME
+	oldNo, oldDir := resumeNoITerm, resumeDirections
+	resumeNoITerm, resumeDirections = true, "no public IPs"
+	t.Cleanup(func() { resumeNoITerm, resumeDirections = oldNo, oldDir })
+
+	w := worktree.Worktree{Path: t.TempDir(), Name: "pr-1", Type: worktree.TypePRReview}
+	var err error
+	out, _ := captureStd(t, func() {
+		err = openNewSession(w, nil, agent.New(agent.Claude, "claude"), nil)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "no public IPs") {
+		t.Errorf("start command lacks the directions:\n%s", out)
 	}
 }

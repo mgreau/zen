@@ -116,7 +116,9 @@ func resumeWorktree(wt worktree.Worktree, cmdName string, t terminal.Terminal) e
 	home := os.Getenv("HOME")
 	shortPath := ui.ShortenHome(wt.Path, home)
 
-	resumeCmd := func(a agent.Agent) string { return stack.Apply(a, wt.Path).ResumeCommand(s.ID, resumeModel, agent.DirectionsPrompt(resumeDirections)) }
+	resumeCmd := func(a agent.Agent) string {
+		return stack.Apply(a, wt.Path).ResumeCommand(s.ID, resumeModel, agent.DirectionsPrompt(resumeDirections))
+	}
 
 	// No-iTerm mode
 	if resumeNoITerm {
