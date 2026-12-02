@@ -141,9 +141,7 @@ func resumeWorktree(wt worktree.Worktree, cmdName string, t terminal.Terminal) e
 		fmt.Printf("  Model:    %s\n", ui.CyanText(resumeModel))
 	}
 	printStack(stack)
-	if resumeDirections != "" {
-		fmt.Printf("  Directions: %s\n", ui.DimText(resumeDirections))
-	}
+	printDirections(resumeDirections)
 	fmt.Println()
 
 	return openTab(t, wt.Path, ag, resumeCmd)

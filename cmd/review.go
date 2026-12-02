@@ -79,10 +79,7 @@ func runReview(cmd *cobra.Command, args []string) error {
 	if len(args) == 0 {
 		return cmd.Help()
 	}
-	directions := ""
-	if len(args) == 2 {
-		directions = strings.TrimSpace(args[1])
-	}
+	directions := reviewDirections(args)
 	prNumber, err := strconv.Atoi(args[0])
 	if err != nil {
 		return fmt.Errorf("invalid PR number %q: %w", args[0], err)
@@ -113,12 +110,7 @@ func runReview(cmd *cobra.Command, args []string) error {
 			if rerr != nil {
 				ui.LogWarn(fmt.Sprintf("refresh before resume: %v", rerr))
 			}
-			if ((jsonFlag && result != nil) || reviewNoITerm) && directions != "" {
-				// These paths return without opening the session (a failed refresh with
-				// --json falls through and opens it), so nothing delivers the directions.
-				ui.LogWarn("Directions not sent: --json/--no-terminal don't resume the session. Paste this into it:")
-				fmt.Fprintln(os.Stderr, "  "+agent.DirectionsPrompt(directions))
-			}
+			warnDirectionsUnsent(directions, jsonFlag && result != nil, reviewNoITerm)
 			if jsonFlag && result != nil {
 				printJSON(result)
 				return nil
@@ -166,9 +158,7 @@ func runReview(cmd *cobra.Command, args []string) error {
 	if reviewModel != "" {
 		fmt.Printf("  Model:  %s\n", ui.CyanText(reviewModel))
 	}
-	if directions != "" {
-		fmt.Printf("  Directions: %s\n", ui.DimText(directions))
-	}
+	printDirections(directions)
 
 	// Ensure the /review-pr prompt is installed for the chosen agent
 	ensureReviewPrompt(ag)
@@ -196,6 +186,35 @@ func runReview(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Println()
 	return nil
+}
+
+// reviewDirections is the optional quoted string after the PR number.
+func reviewDirections(args []string) string {
+	if len(args) < 2 {
+		return ""
+	}
+	return strings.TrimSpace(args[1])
+}
+
+// warnDirectionsUnsent tells the user the directions won't reach the agent
+// when runReview returns without opening the session: --json that printed its
+// result, or --no-terminal. A failed refresh with --json falls through and
+// opens the session, which does deliver them, so it must not warn. Reports
+// whether it warned.
+func warnDirectionsUnsent(directions string, jsonPrinted, noTerminal bool) bool {
+	if directions == "" || !(jsonPrinted || noTerminal) {
+		return false
+	}
+	ui.LogWarn("Directions not sent: --json/--no-terminal don't resume the session. Paste this into it:")
+	fmt.Fprintln(os.Stderr, "  "+agent.DirectionsPrompt(directions))
+	return true
+}
+
+// printDirections echoes the directions in the review summary, if any.
+func printDirections(directions string) {
+	if directions != "" {
+		fmt.Printf("  Directions: %s\n", ui.DimText(directions))
+	}
 }
 
 func runReviewDelete(cmd *cobra.Command, args []string) error {
