@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -608,7 +609,8 @@ func TestEquivalent(t *testing.T) {
 		{"identical", base, true},
 		{"defaults spelled out", base + "poll_interval: 5m\nagent: claude\nclaude_bin: claude\nwatch:\n  dispatch_interval: 10s\n  concurrency: 2\n  max_retries: 5\nslack:\n  emoji: claudecode\n", true},
 		{"same duration written differently", base + "poll_interval: 300s\nwatch:\n  cleanup_after_merge: 60m\n", true},
-		{"empty lists", base + "authors: []\nwatch_paths: []\n", true},
+		{"empty lists", base + "authors: []\nwatch_paths: []\nnotify:\n  command: \"\"\n  events: []\n", true},
+		{"different notify command", base + "notify:\n  command: echo hi\n", false},
 		{"deprecated key", base + "watch:\n  cleanup_after_days: 9\n", true},
 		{"default layout spelled out", base + "worktree_layout: sibling\n", true},
 		{"different layout", base + "worktree_layout: nested\n", false},
@@ -752,6 +754,31 @@ func TestWorktreeLayoutForFallsBackToSibling(t *testing.T) {
 	for _, repo := range []string{"mono", "not-configured"} {
 		if got := cfg.WorktreeLayoutFor(repo); got != LayoutSibling {
 			t.Errorf("WorktreeLayoutFor(%q) = %q, want %q", repo, got, LayoutSibling)
+		}
+	}
+}
+
+func TestLoadNotifyEvents(t *testing.T) {
+	for _, tt := range []struct {
+		events  string
+		wantErr bool
+	}{
+		{"[session-waiting, digest]", false},
+		{"[]", false},
+		{"[session-wating]", true},
+	} {
+		dir := t.TempDir()
+		t.Setenv("ZEN_HOME", dir)
+		yml := "notify:\n  command: echo hi\n  events: " + tt.events + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(yml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load()
+		if (err != nil) != tt.wantErr {
+			t.Errorf("events %s: Load() error = %v, wantErr %v", tt.events, err, tt.wantErr)
+		}
+		if err != nil && !strings.Contains(err.Error(), "invalid notify event") {
+			t.Errorf("events %s: Load() error = %v, want an invalid event error", tt.events, err)
 		}
 	}
 }

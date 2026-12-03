@@ -11,11 +11,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/mgreau/zen/internal/agent"
+	"github.com/mgreau/zen/internal/notify"
 	"gopkg.in/yaml.v3"
 )
 
@@ -42,7 +44,19 @@ type Config struct {
 	// WorktreeLayout is where new worktrees are created: "sibling"
 	// (default) beside the clone, or "nested" inside it under _worktrees/.
 	// Per-repo overrides live on RepoConfig.
-	WorktreeLayout string `yaml:"worktree_layout"`
+	WorktreeLayout string       `yaml:"worktree_layout"`
+	Notify         NotifyConfig `yaml:"notify"`
+}
+
+// NotifyConfig holds what the daemon does for a notification besides showing
+// it on the desktop (see notify.Configure).
+type NotifyConfig struct {
+	// Command is a shell command run for each notification, such as a curl
+	// to a push service. Empty means none.
+	Command string `yaml:"command"`
+	// Events limits Command to these events (see notify.Events). Empty
+	// means all of them.
+	Events []string `yaml:"events"`
 }
 
 // Worktree layout values for worktree_layout.
@@ -319,6 +333,11 @@ func finish(cfg *Config) (*Config, error) {
 	default:
 		return nil, fmt.Errorf("invalid terminal type %q: must be \"iterm\", \"ghostty\", \"kitty\", \"macos\", \"tmux\", or \"agent-deck\"", cfg.Terminal)
 	}
+	for _, e := range cfg.Notify.Events {
+		if !slices.Contains(notify.Events(), e) {
+			return nil, fmt.Errorf("invalid notify event %q: must be one of %s", e, strings.Join(notify.Events(), ", "))
+		}
+	}
 	if cfg.Repos == nil {
 		cfg.Repos = make(map[string]RepoConfig)
 	}
@@ -371,6 +390,9 @@ func (c *Config) effective() Config {
 	}
 	if len(e.Authors) == 0 {
 		e.Authors = nil
+	}
+	if len(e.Notify.Events) == 0 {
+		e.Notify.Events = nil
 	}
 
 	w := c.Watch
