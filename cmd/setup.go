@@ -15,6 +15,7 @@ import (
 
 	"github.com/mgreau/zen/internal/agent"
 	"github.com/mgreau/zen/internal/config"
+	"github.com/mgreau/zen/internal/tmux"
 	"github.com/mgreau/zen/internal/ui"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -52,6 +53,21 @@ install instead of the first zen command after it.`,
 	RunE: runSetup,
 }
 
+var setupTmuxCmd = &cobra.Command{
+	Use:   "tmux",
+	Short: "Add zen's settings to your tmux config",
+	Long: `Adds a block of settings zen relies on to your tmux config (~/.tmux.conf, or
+~/.config/tmux/tmux.conf if only that exists), and reloads it when run inside
+tmux: focus tracking, so zen doesn't notify you about the window you're
+looking at; a marker on windows whose agent waits on you; and prefix + W to
+pick from them (replacing any W binding you already have). Running it again
+updates the block and leaves the rest of the file alone.`,
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return setupTmux(nil)
+	},
+}
+
 var setupOpts setupOptions
 
 func init() {
@@ -65,6 +81,7 @@ func init() {
 	f.StringVar(&setupOpts.branchPrefix, "branch-prefix", "", "Prefix for feature branch names (default: git user.name)")
 	f.BoolVar(&setupOpts.force, "force", false, "Overwrite an existing config that differs")
 	f.BoolVar(&setupOpts.skipPrompts, "skip-prompts", false, "Do not install the agent's slash-command prompts")
+	setupCmd.AddCommand(setupTmuxCmd)
 	rootCmd.AddCommand(setupCmd)
 }
 
@@ -542,7 +559,11 @@ func runInteractiveSetup(opts setupOptions) error {
 	}
 	fmt.Println()
 
-	terminalChoice, err := prompt(scanner, "Terminal (iterm, ghostty, kitty, macos, or tmux)", "iterm")
+	defaultTerminal := "iterm"
+	if os.Getenv("TMUX") != "" {
+		defaultTerminal = "tmux"
+	}
+	terminalChoice, err := prompt(scanner, "Terminal (iterm, ghostty, kitty, macos, or tmux)", defaultTerminal)
 	if err != nil {
 		return err
 	}
@@ -550,8 +571,8 @@ func runInteractiveSetup(opts setupOptions) error {
 	switch terminalChoice {
 	case "iterm", "ghostty", "kitty", "macos", "tmux":
 	default:
-		fmt.Printf("  Unknown terminal %q, defaulting to iterm\n", terminalChoice)
-		terminalChoice = "iterm"
+		fmt.Printf("  Unknown terminal %q, defaulting to %s\n", terminalChoice, defaultTerminal)
+		terminalChoice = defaultTerminal
 	}
 	fmt.Println()
 
@@ -584,6 +605,15 @@ func runInteractiveSetup(opts setupOptions) error {
 		ag := agent.New(agent.Kind(agentChoice), "")
 		if installedCount, err = installAgentPrompts(scanner, ag); err != nil {
 			return err
+		}
+	}
+
+	if terminalChoice == "tmux" {
+		// config.yaml is written by now: a tmux config zen can't edit, such
+		// as one a dotfiles manager keeps read-only, is no reason to fail.
+		if err := setupTmux(scanner); err != nil {
+			ui.LogWarn(err.Error())
+			fmt.Println()
 		}
 	}
 
@@ -741,4 +771,70 @@ func installAgentPrompts(scanner *bufio.Scanner, ag agent.Agent) (int, error) {
 	fmt.Println(ui.GreenText(fmt.Sprintf("✓ Installed %d prompt(s) to %s", installed, targetDir)))
 	fmt.Println()
 	return installed, nil
+}
+
+// setupTmux adds zen's block to the tmux config and reloads it. With a
+// scanner it asks first; without one (zen setup tmux) it just does it.
+func setupTmux(scanner *bufio.Scanner) error {
+	if !tmux.Installed() {
+		ui.LogWarn("tmux is not installed: skipping its settings. Run `zen setup tmux` once it is.")
+		return nil
+	}
+	path := tmux.ConfPath(homeDir())
+	short := ui.ShortenHome(path, homeDir())
+	if scanner != nil {
+		fmt.Printf("Add zen's settings to %s (window markers, focus tracking, prefix + W)? [Y/n]: ", short)
+		a, err := readLine(scanner)
+		if err != nil {
+			return err
+		}
+		if a = strings.ToLower(a); a == "n" || a == "no" {
+			fmt.Println("  Skipped. Run `zen setup tmux` to add them later.")
+			fmt.Println()
+			return nil
+		}
+	}
+
+	changed, err := tmux.InstallConf(path)
+	if err != nil {
+		return fmt.Errorf("updating %s: %w", short, err)
+	}
+	if changed {
+		ui.LogSuccess("Added zen's settings to " + short)
+	} else {
+		ui.LogSuccess(short + " already has zen's settings")
+	}
+	if reloaded, err := tmux.Reload(path); err != nil {
+		ui.LogWarn(fmt.Sprintf("reloading tmux: %v (run: tmux source-file %s)", err, short))
+	} else if reloaded {
+		ui.LogSuccess("Reloaded tmux")
+	} else {
+		fmt.Printf("  tmux reads them when it next starts, or now with: tmux source-file %s\n", short)
+	}
+
+	// zen's notifications replace Claude's own in tmux windows, so they are
+	// off until this turns them on: a terminal that can't show them would
+	// lose Claude's too.
+	configPath := filepath.Join(config.Dir(), "config.yaml")
+	if on, err := config.EnableTerminalNotify(configPath); err != nil {
+		ui.LogWarn(fmt.Sprintf("turning on notify.terminal in %s: %v", configPath, err))
+	} else if on {
+		ui.LogSuccess("Turned on notify.terminal in " + ui.ShortenHome(configPath, homeDir()))
+		fmt.Println("  zen now sends Claude's notifications from tmux windows, in place of Claude's own.")
+		fmt.Println("  Your terminal has to show them (see below); set notify.terminal: false to go back.")
+	} else if c, err := config.Load(); err == nil && !c.Notify.TerminalEnabled() {
+		fmt.Println("  notify.terminal is false in config.yaml: left as it is, so Claude keeps its own notifications.")
+	}
+
+	fmt.Println("  Note: prefix + W now picks a window waiting on you, replacing any W binding you had.")
+	fmt.Println("  To keep yours, bind it again below zen's block.")
+
+	fmt.Println()
+	fmt.Println("For notifications on the computer you ssh from:")
+	fmt.Println("  Ghostty  shows them as is.")
+	fmt.Println("  iTerm2   Settings → Profiles → Terminal: turn on Notification Center Alerts,")
+	fmt.Println("           then Filter Alerts → Send escape sequence-generated alerts.")
+	fmt.Println("  Either   needs notification permission in macOS System Settings.")
+	fmt.Println()
+	return nil
 }

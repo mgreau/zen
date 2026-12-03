@@ -314,6 +314,11 @@ func TestOpenWindowReusesWindow(t *testing.T) {
 		t.Error("reopening a busy window ran the command in it")
 	}
 
+	out, err := exec.Command("tmux", "show-options", "-w", "-v", "-t", first.ID, "allow-passthrough").Output()
+	if err != nil || strings.TrimSpace(string(out)) != "all" {
+		t.Errorf("allow-passthrough = %q, %v; want all", out, err)
+	}
+
 	var tagged int
 	for _, w := range tmuxWindows(t) {
 		if w.Worktree != "" {
@@ -669,4 +674,11 @@ func TestOpenWindowForeground(t *testing.T) {
 	if o, err := OpenWindow(workDir, "touch ran"); err != nil || o != Reused {
 		t.Errorf("OpenWindow on an idle window = %d, %v; want Reused", o, err)
 	}
+}
+
+// tmuxOut is tmuxOutput that returns the error and trims the output.
+func tmuxOut(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	out, err := exec.Command("tmux", args...).Output()
+	return strings.TrimSpace(string(out)), err
 }

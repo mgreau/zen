@@ -6,16 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/mgreau/zen/internal/agent"
+	"github.com/mgreau/zen/internal/notify"
+	"github.com/mgreau/zen/internal/tmux"
 	"gopkg.in/yaml.v3"
 )
 
@@ -42,7 +46,139 @@ type Config struct {
 	// WorktreeLayout is where new worktrees are created: "sibling"
 	// (default) beside the clone, or "nested" inside it under _worktrees/.
 	// Per-repo overrides live on RepoConfig.
-	WorktreeLayout string `yaml:"worktree_layout"`
+	WorktreeLayout string       `yaml:"worktree_layout"`
+	Notify         NotifyConfig `yaml:"notify,omitempty"`
+}
+
+// NotifyConfig holds what the daemon does for a notification besides showing
+// it on the desktop (see notify.Configure).
+type NotifyConfig struct {
+	// Command is a shell command run for each notification, such as a curl
+	// to a push service. Empty means none.
+	Command string `yaml:"command,omitempty"`
+	// Events limits Command to these events (see notify.Events). Empty
+	// means all of them.
+	Events []string `yaml:"events,omitempty"`
+
+	// Terminal turns zen's own notifications for Claude in tmux windows on
+	// or off; unset means off, and `zen setup tmux` turns it on, since a
+	// terminal that can't show them would otherwise lose Claude's own
+	// notifications too. They replace Claude's built-in ones there,
+	// naming the worktree or PR and quoting Claude, and reach the computer
+	// you ssh from through tmux. See TerminalEnabled.
+	Terminal *bool `yaml:"terminal,omitempty"`
+	// TerminalEvents are the Claude events zen notifies about: "stop" (a
+	// turn ended) and Claude's notification types, such as
+	// "permission_prompt". Unset means DefaultTerminalEvents; an empty list
+	// means none.
+	TerminalEvents []string `yaml:"terminal_events,omitempty"`
+	// TerminalSequence is the escape sequence for the notification: "auto"
+	// (the default), "osc777" (Ghostty) or "osc9" (iTerm2 and others).
+	TerminalSequence string `yaml:"terminal_sequence,omitempty"`
+}
+
+// DefaultTerminalEvents are the Claude events zen notifies about unless
+// notify.terminal_events says otherwise. Claude's "idle_prompt" is left out:
+// it repeats "stop", a minute later.
+var DefaultTerminalEvents = []string{"stop", "stop_failure", "permission_prompt", "elicitation_dialog"}
+
+// TerminalEvents lists the values notify.terminal_events takes: zen's
+// names for the end of a turn, and Claude Code's notification types.
+var TerminalEvents = []string{
+	"stop", "stop_failure",
+	"permission_prompt", "idle_prompt", "elicitation_dialog", "elicitation_url_dialog",
+	"elicitation_complete", "elicitation_response", "auth_success", "auth_storage_failure",
+	"agent_needs_input", "agent_completed", "plugin_notification",
+	"quota_auto_resume_fired", "quota_auto_resume_stale", "quota_auto_resume_disabled",
+}
+
+// TerminalEnabled reports whether zen sends its own notifications for
+// Claude in tmux windows.
+func (n NotifyConfig) TerminalEnabled() bool {
+	return n.Terminal != nil && *n.Terminal
+}
+
+// EnableTerminalNotify sets notify.terminal to true in the config file at
+// path, keeping the rest of the file, comments included. It leaves a value
+// the file already sets, true or false, as it is, and reports whether it
+// changed the file. A missing file is not an error: there is nothing to turn on.
+func EnableTerminalNotify(path string) (bool, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return false, err
+	}
+	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return false, fmt.Errorf("%s is not a YAML mapping", path)
+	}
+	root := doc.Content[0]
+	mapping := func(m *yaml.Node, key string) *yaml.Node {
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			if m.Content[i].Value == key {
+				return m.Content[i+1]
+			}
+		}
+		return nil
+	}
+	notify := mapping(root, "notify")
+	if notify == nil || (notify.Kind == yaml.ScalarNode && notify.Tag == "!!null") {
+		notify = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "notify"}, notify)
+	}
+	if notify.Kind != yaml.MappingNode {
+		return false, fmt.Errorf("notify in %s is not a mapping", path)
+	}
+	if mapping(notify, "terminal") != nil {
+		return false, nil
+	}
+	notify.Content = append(notify.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "terminal"},
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"})
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return false, err
+	}
+	mode := fs.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	}
+	return true, os.WriteFile(path, out, mode)
+}
+
+// UnknownTerminalEvents returns the notify.terminal_events values zen doesn't
+// know. They are kept, since Claude may have added a notification type since
+// this list was written, but a misspelt one quietly drops its notifications
+// (with Claude's own turned off in zen's windows), so zen warns about them.
+func (n NotifyConfig) UnknownTerminalEvents() []string {
+	var unknown []string
+	for _, e := range n.TerminalEvents {
+		if !slices.Contains(TerminalEvents, e) {
+			unknown = append(unknown, e)
+		}
+	}
+	return unknown
+}
+
+// GetTerminalEvents returns the Claude events zen notifies about.
+func (n NotifyConfig) GetTerminalEvents() []string {
+	if n.TerminalEvents == nil {
+		return DefaultTerminalEvents
+	}
+	return n.TerminalEvents
+}
+
+// GetTerminalSequence returns the notification escape sequence.
+func (n NotifyConfig) GetTerminalSequence() tmux.Sequence {
+	if n.TerminalSequence == "" {
+		return tmux.SequenceAuto
+	}
+	return tmux.Sequence(n.TerminalSequence)
 }
 
 // Worktree layout values for worktree_layout.
@@ -319,6 +455,14 @@ func finish(cfg *Config) (*Config, error) {
 	default:
 		return nil, fmt.Errorf("invalid terminal type %q: must be \"iterm\", \"ghostty\", \"kitty\", \"macos\", \"tmux\", or \"agent-deck\"", cfg.Terminal)
 	}
+	for _, e := range cfg.Notify.Events {
+		if !slices.Contains(notify.Events(), e) {
+			return nil, fmt.Errorf("invalid notify event %q: must be one of %s", e, strings.Join(notify.Events(), ", "))
+		}
+	}
+	if seq := cfg.Notify.GetTerminalSequence(); !slices.Contains(tmux.Sequences(), seq) {
+		return nil, fmt.Errorf("invalid notify.terminal_sequence %q: must be auto, osc777, or osc9", seq)
+	}
 	if cfg.Repos == nil {
 		cfg.Repos = make(map[string]RepoConfig)
 	}
@@ -371,6 +515,9 @@ func (c *Config) effective() Config {
 	}
 	if len(e.Authors) == 0 {
 		e.Authors = nil
+	}
+	if len(e.Notify.Events) == 0 {
+		e.Notify.Events = nil
 	}
 
 	w := c.Watch
